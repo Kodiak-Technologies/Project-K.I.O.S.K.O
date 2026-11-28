@@ -16,4 +16,12 @@ export const respaldosHttpAdapter: RespaldosPort = {
     });
     return data;
   },
+
+  async generar() {
+    // Vuelca la BD y la sube a Drive: puede tardar más que una petición normal.
+    const { data } = await httpClient.post("/respaldos", null, {
+      timeout: TIMEOUT_ARCHIVOS_MS,
+    });
+    return data;
+  },
 };

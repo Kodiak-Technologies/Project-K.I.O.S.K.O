@@ -644,11 +644,17 @@ evento, tampoco un ADMIN.
 
 ![Respaldos](img/respaldo-01-listado.png)
 
-El sistema genera respaldos automáticamente y los sube a Google Drive. Desde esta
-pantalla ves los disponibles y puedes **descargar** el que necesites.
+El sistema genera un respaldo automáticamente **todos los días a las 3:00 a. m.** y lo
+sube a Google Drive. Desde esta pantalla ves los disponibles y puedes **descargar** el que
+necesites. Antes de hacer un cambio grande (por ejemplo, una carga masiva de productos),
+usa **Generar respaldo ahora** para tener una copia del momento.
 
-💡 Los respaldos tienen fecha de expiración. Si hay uno que quieres conservar,
-descárgalo a tu computadora.
+💡 Se conservan los respaldos de los **últimos 7 días** y los de los **domingos de las
+últimas 4 semanas**; los demás se borran solos. La columna **Expira** dice hasta cuándo
+estará cada uno. Si quieres conservar uno por más tiempo, descárgalo a tu computadora.
+
+💡 Si un respaldo sale **FALLIDO**, te llega un aviso por Telegram y correo. Lo más común
+es que Google Drive no esté autorizado: autorízalo desde esta misma pantalla.
 
 ---
 

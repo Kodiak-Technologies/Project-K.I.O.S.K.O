@@ -8,6 +8,7 @@ import httpx
 from google.oauth2.credentials import Credentials
 from google.auth.transport.requests import Request
 from googleapiclient.discovery import build
+from googleapiclient.errors import HttpError
 from googleapiclient.http import MediaIoBaseUpload, MediaIoBaseDownload
 
 from app.modules.modulo_d_documentos.domain.entities import OAuthToken
@@ -151,9 +152,15 @@ class GoogleDriveAdapter(DriveStoragePort):
         creds = await self._obtener_credenciales()
         service = await asyncio.to_thread(build, "drive", "v3", credentials=creds)
 
-        await asyncio.to_thread(
-            service.files().delete(fileId=file_id).execute
-        )
+        try:
+            await asyncio.to_thread(
+                service.files().delete(fileId=file_id).execute
+            )
+        except HttpError as exc:
+            # Idempotente: si ya no existe (lo borraron a mano), el objetivo se cumplió.
+            if exc.resp is not None and exc.resp.status == 404:
+                return
+            raise
 
     async def obtener_url(self, file_id: str) -> str:
         creds = await self._obtener_credenciales()

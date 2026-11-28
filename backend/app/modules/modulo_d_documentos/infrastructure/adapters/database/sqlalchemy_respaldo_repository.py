@@ -1,9 +1,10 @@
-from datetime import datetime, timezone
+from datetime import datetime
 
 from sqlalchemy import func, select, delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.modulo_d_documentos.domain.entities import Respaldo
+from app.modules.modulo_d_documentos.domain.value_objects import EstadoRespaldo
 from app.modules.modulo_d_documentos.infrastructure.adapters.database.models import RespaldoModel
 
 
@@ -76,15 +77,24 @@ class SqlAlchemyRespaldoRepository:
         await self._db.refresh(fila)
         return _a_entidad(fila)
 
-    async def eliminar_expirados(self) -> list[Respaldo]:
-        """Retorna los respaldos expirados antes de eliminarlos."""
-        ahora = datetime.now(timezone.utc)
+    async def buscar_completado_desde(self, desde: datetime) -> Respaldo | None:
+        resultado = await self._db.execute(
+            select(RespaldoModel)
+            .where(
+                RespaldoModel.estado == EstadoRespaldo.COMPLETADO.value,
+                RespaldoModel.generado_en >= desde,
+            )
+            .order_by(RespaldoModel.generado_en.desc())
+            .limit(1)
+        )
+        fila = resultado.scalar_one_or_none()
+        return _a_entidad(fila) if fila else None
+
+    async def listar_expirados(self, ahora: datetime) -> list[Respaldo]:
         resultado = await self._db.execute(
             select(RespaldoModel).where(RespaldoModel.expira_en < ahora)
         )
-        expirados = [_a_entidad(fila) for fila in resultado.scalars().all()]
+        return [_a_entidad(fila) for fila in resultado.scalars().all()]
 
-        await self._db.execute(
-            delete(RespaldoModel).where(RespaldoModel.expira_en < ahora)
-        )
-        return expirados
+    async def eliminar(self, respaldo_id: int) -> None:
+        await self._db.execute(delete(RespaldoModel).where(RespaldoModel.id == respaldo_id))

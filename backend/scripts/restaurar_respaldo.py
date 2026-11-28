@@ -42,6 +42,24 @@ TABLAS_ORDEN = [
     "notificaciones", "config_notificaciones", "respaldos", "oauth_tokens",
 ]
 
+# Tablas que el restore NO toca (se quedan como están en la BD actual):
+# - respaldos: el historial de respaldos es de la BD viva.
+# - oauth_tokens: el token vigente de Google Drive; restaurar uno viejo
+#   desconectaría Drive (y los respaldos nuevos ya no lo incluyen).
+# - alembic_version: la versión del esquema la maneja Alembic.
+# `sesiones` SÍ se vacía (tiene FK RESTRICT a usuarios): tras restaurar, todos
+# vuelven a iniciar sesión.
+TABLAS_PRESERVADAS = frozenset({"respaldos", "oauth_tokens", "alembic_version"})
+
+
+def _es_de_tabla_preservada(linea: str) -> bool:
+    for tabla in TABLAS_PRESERVADAS:
+        if linea.startswith(f'INSERT INTO "{tabla}"'):
+            return True
+        if linea.upper().startswith("SELECT SETVAL(") and f"{tabla}_id_seq" in linea:
+            return True
+    return False
+
 
 def _parsear_database_url(url: str) -> dict:
     raw = url.replace("postgresql+asyncpg://", "").replace("postgresql://", "")
@@ -151,7 +169,7 @@ async def _restaurar(sql_content: str, conn: asyncpg.Connection) -> None:
         tablas_a_borrar = [t for t in TABLAS_ORDEN if t in nombres_bd]
         tablas_a_borrar.extend(sorted(nombres_bd - set(tablas_a_borrar)))
         for tabla in reversed(tablas_a_borrar):
-            if tabla == "respaldos":
+            if tabla in TABLAS_PRESERVADAS:
                 continue
             await conn.execute(f'DELETE FROM "{tabla}"')
 
@@ -166,11 +184,11 @@ async def _restaurar(sql_content: str, conn: asyncpg.Connection) -> None:
                 continue
             if linea.upper().startswith("DELETE FROM"):
                 continue
-            if "INSERT INTO" in linea.upper() and '"respaldos"' in linea:
+            # Respaldos viejos (antes de excluir estas tablas) sí traen sus
+            # INSERT/setval: se saltan para no pisar ni duplicar lo preservado.
+            if _es_de_tabla_preservada(linea):
                 continue
             if linea.upper().startswith("SELECT SETVAL(") and ", 0)" in linea:
-                continue
-            if linea.upper().startswith("SELECT SETVAL(") and '"respaldos_id_seq"' in linea:
                 continue
             await conn.execute(linea)
             lineas_ejecutadas += 1

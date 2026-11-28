@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { AlertTriangle, Database, Download, ExternalLink } from "lucide-react";
+import { AlertTriangle, Database, DatabaseBackup, Download, ExternalLink } from "lucide-react";
 import {
   Alert,
   Badge,
@@ -14,7 +14,7 @@ import {
   PaginacionControles,
 } from "../../../shared/components/ui";
 import { useRespaldos } from "../hooks/useRespaldos";
-import { httpClient } from "../../../shared/lib/http-client";
+import { httpClient, mensajeDeError } from "../../../shared/lib/http-client";
 import type { EstadoRespaldo, Respaldo } from "../types";
 
 const TONO_ESTADO: Record<EstadoRespaldo, "exito" | "alerta" | "info"> = {
@@ -30,10 +30,29 @@ function formatearTamano(bytes: number): string {
 }
 
 export default function Respaldos() {
-  const { respaldos, paginados, cargando, error, noDisponible, recargar, descargar } =
+  const { respaldos, paginados, cargando, error, noDisponible, recargar, descargar, generar } =
     useRespaldos();
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
+  const [generando, setGenerando] = useState(false);
+  const [aviso, setAviso] = useState<{ tono: "exito" | "peligro"; texto: string } | null>(null);
+
+  async function generarAhora() {
+    setGenerando(true);
+    setAviso(null);
+    try {
+      const r = await generar();
+      setAviso({ tono: "exito", texto: `Respaldo generado: ${r.archivo_nombre}` });
+    } catch (e) {
+      setAviso({ tono: "peligro", texto: mensajeDeError(e) });
+    } finally {
+      setGenerando(false);
+      // También tras un fallo: la fila FALLIDO queda registrada. Si no estamos
+      // en la página 1, cambiar de página ya dispara la recarga (useEffect).
+      if (page === 1) void recargar(1, pageSize);
+      else setPage(1);
+    }
+  }
 
   useEffect(() => {
     void recargar(page, pageSize);
@@ -140,7 +159,27 @@ export default function Respaldos() {
 
   return (
     <div>
-      <PageHeader titulo="Respaldos" descripcion="Copias de seguridad de la base de datos." />
+      <PageHeader
+        titulo="Respaldos"
+        descripcion="Copias de seguridad de la base de datos. Automático todos los días a las 3:00 a. m.; se conservan los últimos 7 días y los domingos de las últimas 4 semanas."
+        acciones={
+          <Button
+            onClick={() => void generarAhora()}
+            cargando={generando}
+            disabled={generando || driveAutorizado === false}
+            title={driveAutorizado === false ? "Primero autoriza Google Drive" : undefined}
+            icono={<DatabaseBackup className="h-4 w-4" aria-hidden />}
+          >
+            Generar respaldo ahora
+          </Button>
+        }
+      />
+
+      {aviso && (
+        <div className="mb-4">
+          <Alert tono={aviso.tono}>{aviso.texto}</Alert>
+        </div>
+      )}
 
       {driveAutorizado === false && (
         <div className="mb-4">

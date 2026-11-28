@@ -1,181 +1,136 @@
-# Sistema de Respaldos y Restauración — Cambios
+# Sistema de Respaldos y Restauración
 
 **Autor:** Fabrizio
-**Fecha:** 27 julio 2026
-**Branch:** `modulo-d/restore-fix`
+**Última revisión:** 28 noviembre 2026 — rama `fix/respaldos`
 
-## Resumen
+## Resumen rápido
 
-Implementación completa del sistema de respaldo automático diario con subida a Google Drive, y script standalone de restauración. Se resolvieron problemas de FK constraints, secuencias vacías y tablas preservadas durante el restore.
+| Pregunta | Respuesta |
+|---|---|
+| ¿Cuándo se hace? | Todos los días a las **3:00 a. m. hora Lima**, disparado por Cloud Scheduler. Además, a mano con el botón **"Generar respaldo ahora"** (solo ADMIN). |
+| ¿Dónde se guarda? | Google Drive, carpeta `respaldos/AAAA/MM/`. Nombre: `tienda_sistema_AAAAMMDD_HHMMSS.sql` (hora Lima). |
+| ¿Qué guarda? | Los **datos** de todas las tablas (no la estructura), menos `oauth_tokens`, `sesiones`, `respaldos` y `alembic_version`. |
+| ¿Cuánto duran? | Respaldo de lunes a sábado: **7 días**. Respaldo de domingo: **28 días**. Fallidos: 7 días. En régimen hay ~10-11 archivos en Drive. |
+| ¿Cuándo se borran? | En la misma llamada diaria de las 3:00 a. m., después de generar el del día: se borran los que ya vencieron (primero de Drive, luego el registro). |
+| ¿Y si falla? | Queda un registro `FALLIDO`, llega un aviso por Telegram + correo + campana del sistema, y Cloud Scheduler reintenta 2 veces (cada 5-15 min). |
+| ¿Cuesta? | $0: 1 job de Cloud Scheduler (3 gratis) + 1 petición diaria a Cloud Run (capa gratuita). El archivo vive en Drive. |
 
-## 1. Arquitectura del sistema
+## 1. Por qué cambió (antes de `fix/respaldos`)
 
-### 1.1 Generación de respaldo
+Antes había un bucle `asyncio` dentro del servidor (`main.py`) que, al arrancar, miraba si eran
+las 3 a. m. en Lima y luego dormía 24 h exactas. Solo respaldaba si el servidor arrancaba
+justo entre 3:00 y 3:59, y además Cloud Run apaga el servidor sin tráfico y le quita la CPU
+fuera de las peticiones. Resultado: en producción la tabla `respaldos` estaba vacía.
 
-**Archivo:** `modules/modulo_d_documentos/application/crear_respaldo_usecase.py`
+Otros problemas que se corrigieron de paso:
+- La limpieza borraba el registro **antes** que el archivo de Drive → archivos huérfanos.
+- El volcado leía tabla por tabla sin transacción → podía salir inconsistente.
+- El `.sql` incluía el refresh token de Drive y las sesiones en texto plano.
+- Retención de solo 4 días.
+- `scripts/backup.py`: un segundo sistema con `pg_dump` local que nadie ejecutaba (eliminado).
 
-El respaldo genera un archivo `.sql` válido (sin `pg_dump`) usando `asyncpg` directo:
-
-```
-1. Consultar todas las tablas de TABLAS_ORDEN (22 tablas)
-2. Para cada tabla: SELECT * → escape de valores → generar INSERT
-3. Para usuarios: INSERT sin deleted_by → UPDATE para restaurar self-referencing FK
-4. Generar DELETEs en orden inverso de FK (hijos antes que padres)
-5. Generar INSERTs en orden normal (padres antes que hijos)
-6. Generar SETVAL para todas las secuencias
-7. Subir a Google Drive en respaldos/YYYY/MM/
-8. Registrar en tabla respaldos
-```
-
-**Orden de tablas (TABLAS_ORDEN):**
-```python
-# Modulo A — seguridad
-"roles", "permisos", "rol_permisos", "usuarios", "sesiones",
-"bitacora_auditoria", "configuracion_negocio",
-# Modulo B — inventario
-"categorias", "proveedores", "productos", "solicitudes_ingreso",
-"detalle_solicitud", "pagos_proveedor", "movimientos_inventario",
-"historial_precios",
-# Modulo C — ventas y caja
-"metodos_pago", "turnos_caja", "arqueos", "ventas", "detalles_venta",
-"pagos_venta", "anulaciones",
-# Modulo D — documentos
-"notificaciones", "config_notificaciones", "respaldos", "oauth_tokens",
-```
-
-### 1.2 Restauración
-
-**Archivo:** `scripts/restaurar_respaldo.py` (standalone, fuera del API)
+## 2. Flujo diario
 
 ```
-1. Conectar a BD + Google Drive (refrescar token si expiró)
-2. Listar archivos .sql disponibles en Drive
-3. Seleccionar archivo (CLI o interactivo)
-4. Descargar contenido
-5. Ejecutar restore dentro de transacción:
-   a. BEGIN
-   b. Deshabilitar triggers de inmutabilidad
-   c. Limpiar FK autorreferencial (usuarios.deleted_by)
-   d. DELETE todas las tablas (orden inverso, excepto respaldos)
-   e. SET session_replication_role = 'replica' (deshabilitar FKs)
-   f. Ejecutar INSERTs del archivo .sql
-   g. SET session_replication_role = 'origin' (rehabilitar FKs)
-   h. COMMIT (o ROLLBACK si falla)
-   i. Rehabilitar triggers
+03:00 Lima  Cloud Scheduler ──POST /tareas/diaria (X-Cron-Token)──▶ Cloud Run
+                                                                    │
+            1. ¿Ya hay un respaldo COMPLETADO hoy? ── sí ──▶ se omite (no duplica)
+               │ no
+               ▼
+            2. Volcado .sql (REPEATABLE READ, read-only) → sube a Drive
+               → fila COMPLETADO con expira_en = +7 d (domingo: +28 d)
+               (si falla: fila FALLIDO + aviso Telegram/correo/campana)
+            3. Limpieza: por cada respaldo con expira_en < ahora
+               → borra en Drive → borra la fila (si Drive falla, se reintenta mañana)
+            4. Purga notificaciones de más de 30 días
+            5. Responde 200 (todo bien) o 500 (Cloud Scheduler reintenta)
 ```
 
-### 1.3 Respaldo automático
+Ejemplo de calendario (hoy = miércoles 31):
 
-**Archivo:** `modules/modulo_d_documentos/infrastructure/tasks/respaldos_automatico.py`
+| Respaldo | Día | Expira | ¿Está en Drive hoy? |
+|---|---|---|---|
+| 25 al 31 | lun–mié | +7 días | Sí (los 7 diarios) |
+| 29 | domingo | +28 días | Sí |
+| 22, 15, 8 | domingos | +28 días | Sí (semanales) |
+| 1 | domingo | venció el 29 | No |
+| 24 y anteriores (no domingo) | — | ya vencieron | No |
 
-- Se ejecuta diariamente a las 3:00 AM (hora de Perú)
-- Crea respaldo + sube a Drive + limpia respaldos expirados (>4 días)
-- Retención: 4 días (hardcoded)
+## 3. Archivos
 
-## 2. Problemas resueltos
+| Capa | Archivo | Qué hace |
+|---|---|---|
+| Dominio | `domain/retencion_respaldos.py` | Regla 7 diarios + 4 semanales (`calcular_expiracion`, `inicio_del_dia`) |
+| Dominio | `domain/ports/generador_respaldo_port.py` | Port del volcado |
+| Dominio | `domain/ports/respaldo_repository_port.py` | Port del repositorio (alineado con la implementación) |
+| Aplicación | `application/ejecutar_respaldo_usecase.py` | Volcar → subir → registrar; idempotente por día; aviso si falla |
+| Aplicación | `application/limpiar_respaldos_usecase.py` | Borra vencidos: Drive primero, fila después |
+| Aplicación | `application/descargar_respaldo_usecase.py` | Descarga desde Drive (404 si no existe) |
+| Infra | `infrastructure/adapters/database/asyncpg_generador_respaldo.py` | Volcado con asyncpg (sin `pg_dump`) |
+| Infra | `infrastructure/http/tareas_router.py` | `POST /tareas/diaria` protegido con `X-Cron-Token` |
+| Infra | `infrastructure/http/respaldos_router.py` | `GET /respaldos`, `POST /respaldos`, `GET /respaldos/{id}/descargar` |
+| Script | `scripts/crear-cron-respaldo.ps1` | Crea/actualiza el job de Cloud Scheduler |
+| Script | `scripts/restaurar_respaldo.py` | Restauración manual desde Drive |
 
-### 2.1 FK constraint violation al restaurar
+## 4. Endpoints
 
-**Error:** `insert or update on table "bitacora_auditoria" violates foreign key constraint "bitacora_auditoria_usuario_id_fkey" — Key (usuario_id)=(59) is not present in table "usuarios"`
+| Método | Ruta | Quién | Descripción |
+|---|---|---|---|
+| GET | `/respaldos` | ADMIN | Listado paginado |
+| POST | `/respaldos` | ADMIN | Genera un respaldo ahora (aunque ya haya uno hoy). `201` con el respaldo; `502` si falló (queda la fila FALLIDO) |
+| GET | `/respaldos/{id}/descargar` | ADMIN | Descarga el `.sql` desde Drive |
+| POST | `/tareas/diaria` | Cloud Scheduler (`X-Cron-Token`) | Respaldo + limpieza + purga de notificaciones. `401` token inválido, `503` sin `CRON_TOKEN` |
+| GET | `/drive/status`, `/drive/auth-url`, `/drive/callback` | — | Autorización de Google Drive |
 
-**Causa:** Datos inconsistentes en el backup (bitacora_auditoria referencia usuarios que no existen en el backup).
+## 5. El archivo `.sql`
 
-**Solución:** Deshabilitar todas las FK constraints durante la fase de INSERT:
-```python
-await conn.execute("SET session_replication_role = 'replica'")
-# ... ejecutar INSERTs ...
-await conn.execute("SET session_replication_role = 'origin'")
-```
+Generado por `asyncpg_generador_respaldo.py`, solo datos:
+1. `DELETE` de cada tabla en orden inverso de FK.
+2. `INSERT` fila por fila. `usuarios.deleted_by` (FK a sí misma) se inserta aparte con `UPDATE`.
+3. `setval` de cada secuencia (se omiten las de tablas vacías).
 
-### 2.2 setval con valor 0
+Tablas **excluidas**:
+- `oauth_tokens`: el refresh token de Drive no debe vivir en el propio Drive, y restaurar uno
+  viejo desconectaría Drive.
+- `sesiones`: tras restaurar, todos vuelven a iniciar sesión.
+- `respaldos`: el historial es de la BD viva.
+- `alembic_version`: la versión del esquema la maneja Alembic.
 
-**Error:** `setval: value 0 is out of bounds for sequence "turnos_caja_id_seq"`
+`TABLAS_ORDEN` debe coincidir con `db/schema.sql`; una tabla que falte se vuelca al final.
 
-**Causa:** Backups de tablas vacías generan `SELECT setval('seq', 0)`.
+## 6. Restaurar
 
-**Solución:** Filtrar sentencias setval con valor 0:
-```python
-if linea.upper().startswith("SELECT SETVAL(") and ", 0)" in linea:
-    continue
-```
+Operación destructiva: **reemplaza todos los datos** de la BD a la que apunta el `.env`.
 
-### 2.3 Conflicto con tabla respaldos
-
-**Error:** `duplicate key value violates unique constraint "respaldos_pkey" — Key (id)=(24) already exists`
-
-**Causa:** El backup incluye INSERTs de la tabla `respaldos`, pero el restore la preserva intencionalmente (no la borra).
-
-**Solución:** Saltar INSERTs y SETVAL de `respaldos`:
-```python
-if "INSERT INTO" in linea.upper() and '"respaldos"' in linea:
-    continue
-if linea.upper().startswith("SELECT SETVAL(") and '"respaldos_id_seq"' in linea:
-    continue
-```
-
-### 2.4 Self-referencing FK (usuarios.deleted_by)
-
-**Problema:** `usuarios.deleted_by` referencia a la misma tabla. No se puede INSERT con esa columna.
-
-**Solución en generación:** INSERT sin `deleted_by`, luego UPDATE para restaurar valores.
-**Solución en restore:** `UPDATE usuarios SET deleted_by = NULL` antes de DELETE.
-
-### 2.5 Triggers de inmutabilidad
-
-**Problema:** `bitacora_auditoria` y `historial_precios` tienen triggers que bloquean UPDATE/DELETE.
-
-**Solución:** Deshabilitar triggers antes del restore, rehabilitar después:
-```python
-await conn.execute("ALTER TABLE bitacora_auditoria DISABLE TRIGGER trg_bitacora_inmutable")
-await conn.execute("ALTER TABLE historial_precios DISABLE TRIGGER trg_historial_precios_no_update")
-```
-
-## 3. Uso del script de restauración
-
-### Modo interactivo
-```bash
+```powershell
 cd backend
-python -m scripts.restaurar_respaldo
+python -m scripts.restaurar_respaldo                                 # interactivo (pide confirmación)
+python -m scripts.restaurar_respaldo tienda_sistema_20261128_030004.sql  # directo, SIN confirmación
 ```
-Lista archivos de Drive, pide nombre, confirma, restaura.
 
-### Modo directo (sin confirmar)
-```bash
-python -m scripts.restaurar_respaldo tienda_sistema_20260727_043605.sql
-```
-Selecciona automáticamente el archivo y restaura sin pedir confirmación.
+Qué hace, dentro de una transacción (si algo falla, `ROLLBACK`):
+1. Desactiva los triggers de inmutabilidad (`bitacora_auditoria`, `historial_precios`).
+2. Vacía todas las tablas **excepto** `respaldos`, `oauth_tokens` y `alembic_version`.
+3. Con `session_replication_role = 'replica'` ejecuta los `INSERT`/`UPDATE`/`setval` del archivo
+   (salta los de las tablas preservadas, por si el archivo es anterior a este cambio).
+4. Reactiva FKs y triggers.
 
-### Requisitos
-- `.env` con `DATABASE_URL`, `GOOGLE_DRIVE_CLIENT_ID`, `GOOGLE_DRIVE_CLIENT_SECRET`
-- Tokens de Drive en tabla `oauth_tokens` (autorizar via `GET /drive/auth-url`)
-- Conexión a la BD (asyncpg directo, statement_cache_size=0)
+Requisitos: el esquema ya creado (`alembic upgrade head`), `.env` con `DATABASE_URL`,
+`GOOGLE_DRIVE_CLIENT_ID`, `GOOGLE_DRIVE_CLIENT_SECRET`, y Drive autorizado (token en `oauth_tokens`).
 
-## 4. Endpoints relacionados
+## 7. Configuración en producción
 
-| Método | Ruta | Descripción |
-|--------|------|-------------|
-| GET | `/respaldos` | Listar respaldos |
-| GET | `/respaldos/{id}/descargar` | Descargar .sql desde Drive |
-| GET | `/drive/auth-url` | Obtener URL de autorización OAuth |
-| GET | `/drive/callback` | Callback de OAuth |
-| GET | `/drive/status` | Estado de conexión con Drive |
+Ver `backend/DEPLOY.md` §7: `CRON_TOKEN` en `.env` → subir secreto y desplegar →
+`scripts/crear-cron-respaldo.ps1` (o crear el job desde la consola web).
 
-## 5. Archivos modificados/creados
-
-| Acción | Archivo |
-|--------|---------|
-| **Modificar** | `scripts/restaurar_respaldo.py` — fix FK, setval, respaldos skip, CLI |
-| **Crear** | `scripts/listar_respaldos.py` — helper para listar respaldos |
-| **Modificar** | `modules/modulo_d_documentos/application/crear_respaldo_usecase.py` — eliminado RestaurarRespaldoUseCase |
-| **Modificar** | `modules/modulo_d_documentos/infrastructure/http/respaldos_router.py` — eliminado endpoint restaurar |
-| **Modificar** | `modules/modulo_d_documentos/module_container.py` — eliminado wiring de restore |
-
-## 6. Decisions
+## 8. Decisiones
 
 | Decisión | Justificación |
-|----------|---------------|
-| Script standalone vs endpoint | Restore es operación destructiva, mejor fuera del API |
-| session_replication_role vs ALTER TABLE individual | Más simple, desactiva todas las FK de una vez |
-| Filtrar setval(0) | Tablas vacías generan setval inválido |
-| Preservar respaldos durante restore | No perder historial de respaldos anteriores |
-| CLI sin confirmación | Para automatización y testing |
+|---|---|
+| Disparador externo (Cloud Scheduler) en vez de bucle interno | Cloud Run apaga/estrangula el proceso; Cloud Scheduler es exacto, reintenta y es gratis con 1 job |
+| Token compartido en header en vez de OIDC | El servicio es `--allow-unauthenticated`; un header secreto es simple de validar y de rotar |
+| Idempotente por día (fecha Lima) | Los reintentos de Cloud Scheduler no duplican respaldos |
+| Volcar y subir **antes** de escribir la fila | No quedan filas `PENDIENTE` colgadas si el proceso muere a la mitad |
+| Expiración calculada al crear | La limpieza es un simple `expira_en < ahora` y la UI muestra la fecha real |
+| Volcado propio en vez de `pg_dump` | El `pg_dump` de la imagen puede ser más viejo que el Postgres de Supabase |
+| Restauración como script, no endpoint | Es destructiva: mejor fuera de la API |

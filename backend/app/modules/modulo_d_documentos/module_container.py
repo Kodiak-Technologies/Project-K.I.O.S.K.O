@@ -1,5 +1,16 @@
+from zoneinfo import ZoneInfo
+
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.shared.config.settings import settings
+from app.modules.modulo_d_documentos.application.ejecutar_respaldo_usecase import EjecutarRespaldoUseCase
+from app.modules.modulo_d_documentos.application.limpiar_respaldos_usecase import LimpiarRespaldosUseCase
+from app.modules.modulo_d_documentos.application.eliminar_notificaciones_expiradas_usecase import (
+    EliminarNotificacionesExpiradasUseCase,
+)
+from app.modules.modulo_d_documentos.infrastructure.adapters.database.asyncpg_generador_respaldo import (
+    AsyncpgGeneradorRespaldo,
+)
 from app.modules.modulo_d_documentos.application.generar_reporte_ventas_usecase import GenerarReporteVentasUseCase
 from app.modules.modulo_d_documentos.application.generar_reporte_mas_vendidos_usecase import GenerarReporteMasVendidosUseCase
 from app.modules.modulo_d_documentos.application.exportar_reporte_excel_usecase import ExportarReporteExcelUseCase
@@ -85,3 +96,25 @@ def enviar_notificacion_usecase(db: AsyncSession) -> EnviarNotificacionUseCase:
 def notificador(db: AsyncSession) -> Notificador:
     """Contrato público: lo usan los módulos B y C para avisar eventos."""
     return Notificador(enviar_notificacion_usecase(db))
+
+
+def _drive(db: AsyncSession) -> GoogleDriveAdapter:
+    return GoogleDriveAdapter(token_repository=SqlAlchemyOAuthTokenRepository(db))
+
+
+def ejecutar_respaldo_usecase(db: AsyncSession) -> EjecutarRespaldoUseCase:
+    return EjecutarRespaldoUseCase(
+        respaldo_repository=SqlAlchemyRespaldoRepository(db),
+        generador=AsyncpgGeneradorRespaldo(settings.database_url),
+        drive_storage=_drive(db),
+        aviso_fallo=enviar_notificacion_usecase(db),
+        tz=ZoneInfo(settings.zona_horaria_negocio),
+    )
+
+
+def limpiar_respaldos_usecase(db: AsyncSession) -> LimpiarRespaldosUseCase:
+    return LimpiarRespaldosUseCase(SqlAlchemyRespaldoRepository(db), _drive(db))
+
+
+def eliminar_notificaciones_expiradas_usecase(db: AsyncSession) -> EliminarNotificacionesExpiradasUseCase:
+    return EliminarNotificacionesExpiradasUseCase(SqlAlchemyNotificacionRepository(db))

@@ -54,6 +54,8 @@ $MAP = [ordered]@{
     "SMTP_PASS"                  = "kiosko-smtp-pass"
     "CORREO_REMITENTE"           = "kiosko-correo-remitente"
     "CORREO_DESTINO"             = "kiosko-correo-destino"
+    # Tareas programadas (Cloud Scheduler -> POST /tareas/diaria)
+    "CRON_TOKEN"                 = "kiosko-cron-token"
 }
 
 if (-not (Test-Path $EnvFile)) { throw "No encuentro '$EnvFile'. Corre el script desde la carpeta backend/." }
