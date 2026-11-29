@@ -2,7 +2,7 @@
 // Todos lo ven y pueden registrar pagos (entran a la caja del turno actual).
 // Solo el ADMIN asigna el límite mensual y registra créditos ya pagados.
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { AlertTriangle, HandCoins, Search, UserPlus, Users, Wallet } from "lucide-react";
+import { AlertTriangle, ChevronDown, Eye, EyeOff, HandCoins, ReceiptText, Search, UserPlus, Users, Wallet } from "lucide-react";
 import {
   Alert,
   Badge,
@@ -19,7 +19,8 @@ import { useAuthContext } from "../../../shared/lib/auth-context";
 import { mensajeDeError } from "../../../shared/lib/http-client";
 import { useMetodosPago } from "../hooks/useMetodosPago";
 import { fiadosHttpAdapter } from "../services/fiados.http-adapter";
-import type { ClienteFiado, EstadoCuentaFiado, MovimientoFiado } from "../types";
+import { ventasHttpAdapter } from "../services/ventas.http-adapter";
+import type { ClienteFiado, EstadoCuentaFiado, MovimientoFiado, Venta } from "../types";
 
 function soles(monto: number): string {
   return `S/ ${monto.toFixed(2)}`;
@@ -64,24 +65,89 @@ const ESTILO_MOVIMIENTO: Record<MovimientoFiado["tipo"], { etiqueta: string; ton
   REVERSO: { etiqueta: "Anulación / devolución", tono: "neutro", signo: "+", clase: "text-zinc-700" },
 };
 
+// Lo que se llevó en esa venta. Se pide al abrir la nota y queda en memoria.
+function DetallePedido({ ventaId }: { ventaId: number }) {
+  const [venta, setVenta] = useState<Venta | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let vigente = true;
+    ventasHttpAdapter
+      .obtener(ventaId)
+      .then((v) => vigente && setVenta(v))
+      .catch((e) => vigente && setError(mensajeDeError(e)));
+    return () => {
+      vigente = false;
+    };
+  }, [ventaId]);
+
+  if (error) return <p className="text-xs text-red-700">{error}</p>;
+  if (!venta) return <p className="text-xs text-zinc-400">Cargando pedido…</p>;
+  return (
+    <ul className="space-y-0.5 text-xs text-zinc-600">
+      {venta.items.map((item, i) => {
+        const devuelto = item.cantidad_devuelta ?? 0;
+        return (
+          <li key={item.id ?? i} className="flex items-baseline gap-2">
+            <span className="w-8 shrink-0 text-right tabular-nums text-zinc-400">{item.cantidad}×</span>
+            <span className="min-w-0 flex-1 truncate">
+              {item.nombre}
+              {devuelto > 0 && <span className="text-zinc-400"> · {devuelto} devuelto</span>}
+            </span>
+            <span className="shrink-0 tabular-nums">{soles(item.precio_unitario * item.cantidad)}</span>
+          </li>
+        );
+      })}
+      {venta.estado !== "COMPLETADA" && (
+        <li className="pt-1 text-zinc-400">
+          {venta.estado === "ANULADA" ? "Venta anulada" : "Venta con devolución parcial"}
+        </li>
+      )}
+    </ul>
+  );
+}
+
 function FilaMovimiento({ m }: { m: MovimientoFiado }) {
   const estilo = ESTILO_MOVIMIENTO[m.tipo];
+  const [abierto, setAbierto] = useState(false);
+  const detalle = [
+    m.entra_a_caja && m.metodo ? `${m.metodo} · turno #${m.turno_id}` : "",
+    m.nota ?? "",
+    `por ${m.registrado_por}`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
   return (
-    <li className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2.5 text-sm">
-      <Badge tono={estilo.tono}>{estilo.etiqueta}</Badge>
-      <span className="text-xs text-zinc-500">{fechaHora(m.created_at)}</span>
-      <span className="min-w-0 flex-1 truncate text-xs text-zinc-500">
-        {m.venta_id ? `Venta #${m.venta_id}` : ""}
-        {m.entra_a_caja && m.metodo ? `${m.venta_id ? " · " : ""}${m.metodo} · turno #${m.turno_id}` : ""}
-        {m.nota ? ` · ${m.nota}` : ""}
-        {` · por ${m.registrado_por}`}
-      </span>
-      <span className={`shrink-0 font-medium tabular-nums ${estilo.clase}`}>
-        {estilo.signo} {soles(m.monto)}
-      </span>
-      <span className="w-28 shrink-0 text-right text-xs tabular-nums text-zinc-400">
-        saldo {soles(m.saldo_resultante)}
-      </span>
+    <li className="py-2.5 text-sm">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <Badge tono={estilo.tono}>{estilo.etiqueta}</Badge>
+        <span className="text-xs text-zinc-500">{fechaHora(m.created_at)}</span>
+        {m.venta_id && (
+          <button
+            type="button"
+            onClick={() => setAbierto((a) => !a)}
+            aria-expanded={abierto}
+            title="Ver qué se llevó"
+            className="inline-flex shrink-0 items-center gap-1 rounded-md border border-zinc-200 px-1.5 py-0.5 text-xs text-zinc-600 transition-colors hover:bg-zinc-50"
+          >
+            <ReceiptText className="h-3.5 w-3.5" />
+            Pedido
+            <ChevronDown className={`h-3 w-3 transition-transform ${abierto ? "rotate-180" : ""}`} />
+          </button>
+        )}
+        <span className="min-w-0 flex-1 truncate text-xs text-zinc-500">{detalle}</span>
+        <span className={`shrink-0 font-medium tabular-nums ${estilo.clase}`}>
+          {estilo.signo} {soles(m.monto)}
+        </span>
+        <span className="w-28 shrink-0 text-right text-xs tabular-nums text-zinc-400">
+          saldo {soles(m.saldo_resultante)}
+        </span>
+      </div>
+      {abierto && m.venta_id && (
+        <div className="mt-2 ml-2 rounded-lg border border-zinc-100 bg-zinc-50/70 px-3 py-2">
+          <DetallePedido ventaId={m.venta_id} />
+        </div>
+      )}
     </li>
   );
 }
@@ -480,10 +546,16 @@ export default function Fiados() {
             />
           </div>
           {esAdmin && (
-            <label className="flex items-center gap-2 text-sm text-zinc-600">
-              <input type="checkbox" checked={verInactivos} onChange={(e) => setVerInactivos(e.target.checked)} />
-              Ver desactivados
-            </label>
+            // Interruptor con el mismo estilo que los filtros de Reportes: se nota
+            // a simple vista si está activo (antes era un checkbox suelto).
+            <Button
+              variante={verInactivos ? "primario" : "secundario"}
+              aria-pressed={verInactivos}
+              icono={verInactivos ? <Eye className="h-4 w-4" /> : <EyeOff className="h-4 w-4" />}
+              onClick={() => setVerInactivos((v) => !v)}
+            >
+              {verInactivos ? "Mostrando desactivados" : "Ver desactivados"}
+            </Button>
           )}
         </div>
 

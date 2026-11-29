@@ -48,7 +48,7 @@ import { PaginacionControles } from "../../modulo-b-inventario/components/Pagina
 import { useCategorias } from "../../modulo-b-inventario/hooks/useCategorias";
 import { useProductos } from "../../modulo-b-inventario/hooks/useProductos";
 import { productosHttpAdapter } from "../../modulo-b-inventario/services/productos.http-adapter";
-import type { FiltrosProductos, Producto } from "../../modulo-b-inventario/types";
+import type { FiltrosProductos, PaginadosResponse, Producto } from "../../modulo-b-inventario/types";
 import { ModalCobro } from "../components/ModalCobro";
 import { ModalVentaRegistrada } from "../components/ModalVentaRegistrada";
 import { useCaja } from "../hooks/useCaja";
@@ -58,6 +58,8 @@ import { cacheOffline, colaOffline } from "../services/ventas-offline";
 import type { ItemVenta, NuevoPago, Venta } from "../types";
 
 const DEBOUNCE_MS = 300;
+/** Cada cuánto se vuelve a bajar el catálogo completo para el modo sin conexión. */
+const REFRESCO_CATALOGO_MS = 5 * 60_000;
 
 /** Estado del producto según su stock (columna "Estado" de la tabla). */
 function badgeDeStock(p: Producto) {
@@ -99,17 +101,32 @@ export default function PuntoDeVenta() {
   const { turno: turnoRemoto, noDisponible: cajaNoDisponible } = useCaja();
   const { registrar } = useVenta();
 
-  // Catálogo efectivo: el del backend cuando hay conexión (y se cachea), el del
-  // caché local cuando no la hay — así el POS nunca se queda sin productos.
-  const [catalogo, setCatalogo] = useState<Producto[]>([]);
+  // Catálogo COMPLETO guardado en el equipo para vender sin conexión. Se baja
+  // entero (todas las páginas) al entrar, al volver el internet y cada 5 min.
+  // Antes solo se guardaba la página a la vista (20 productos): sin internet no
+  // se encontraba ningún otro producto.
+  const [catalogoLocal, setCatalogoLocal] = useState<Producto[]>(() => cacheOffline.productos());
   useEffect(() => {
-    if (productos.length > 0) {
-      setCatalogo(productos);
-      cacheOffline.guardarProductos(productos);
-    } else if (!online) {
-      setCatalogo(cacheOffline.productos());
-    }
-  }, [productos, online]);
+    if (!online) return;
+    let vigente = true;
+    const refrescar = () =>
+      cacheOffline
+        .refrescarCatalogo()
+        .then((lista) => {
+          if (vigente) setCatalogoLocal(lista);
+        })
+        .catch(() => undefined); // se reintenta en el próximo ciclo
+    void refrescar();
+    const intervalo = window.setInterval(() => void refrescar(), REFRESCO_CATALOGO_MS);
+    return () => {
+      vigente = false;
+      window.clearInterval(intervalo);
+    };
+  }, [online]);
+
+  // Catálogo efectivo: la página del backend con conexión; el catálogo completo
+  // del equipo sin ella — así el POS nunca se queda sin productos.
+  const catalogo = online ? productos : catalogoLocal;
 
   // Turno efectivo: igual que el catálogo (cacheado para operar sin backend).
   useEffect(() => {
@@ -209,11 +226,11 @@ export default function PuntoDeVenta() {
     return () => window.clearTimeout(handle);
   }, [obtenerFiltrosActuales, online, recargarProductos]);
 
-  const visibles = useMemo(() => {
-    if (online) return catalogo;
-    // Offline: mismos filtros, resueltos en memoria sobre el caché.
+  // Offline: mismos filtros, resueltos en memoria sobre el catálogo completo.
+  const filtradosOffline = useMemo(() => {
+    if (online) return [];
     const q = busqueda.trim().toLowerCase();
-    return catalogo.filter((p) => {
+    return catalogoLocal.filter((p) => {
       if (!p.activo) return false;
       if (q && !(p.nombre.toLowerCase().includes(q) || p.codigo.includes(q))) return false;
       if (filtroCategoria !== "" && p.categoria_id !== filtroCategoria) return false;
@@ -225,15 +242,30 @@ export default function PuntoDeVenta() {
       if (precioMax.trim() && p.precio > Number(precioMax)) return false;
       return true;
     });
-  }, [online, catalogo, busqueda, filtroCategoria, filtroEstado, precioMin, precioMax]);
+  }, [online, catalogoLocal, busqueda, filtroCategoria, filtroEstado, precioMin, precioMax]);
+
+  // Sin conexión también se pagina (en memoria): pintar miles de filas traba el POS.
+  const paginadosOffline = useMemo<PaginadosResponse<Producto>>(() => {
+    const totalPaginas = Math.max(1, Math.ceil(filtradosOffline.length / pageSize));
+    const pagina = Math.min(page, totalPaginas);
+    return {
+      items: filtradosOffline.slice((pagina - 1) * pageSize, pagina * pageSize),
+      total: filtradosOffline.length,
+      page: pagina,
+      page_size: pageSize,
+      total_pages: totalPaginas,
+    };
+  }, [filtradosOffline, page, pageSize]);
+
+  const visibles = online ? productos : paginadosOffline.items;
 
   const total = carrito.reduce((suma, i) => suma + i.precio_unitario * i.cantidad, 0);
 
   // HU-C03: mientras se escribe, el sistema sugiere en un desplegable los
   // productos que coinciden por nombre o código (máx. 8, navegable con flechas).
   const sugerencias = useMemo(
-    () => (busqueda.trim() ? visibles.slice(0, 8) : []),
-    [busqueda, visibles]
+    () => (busqueda.trim() ? (online ? productos : filtradosOffline).slice(0, 8) : []),
+    [busqueda, online, productos, filtradosOffline]
   );
 
   function agregarYLimpiar(p: Producto) {
@@ -250,6 +282,7 @@ export default function PuntoDeVenta() {
   // si hay conexión y no está en esta página, se lo pide al backend (búsqueda por
   // código, indexada y exacta), para no depender de los filtros ni la paginación.
   async function buscarPorCodigoExacto(codigo: string): Promise<Producto | null> {
+    // `catalogo` es la página a la vista en línea, o el catálogo completo sin conexión.
     const local = catalogo.find((p) => p.codigo === codigo);
     if (local) return local;
     if (online) {
@@ -345,7 +378,7 @@ export default function PuntoDeVenta() {
   }
 
   function stockDe(productoId: number): number {
-    return catalogo.find((p) => p.id === productoId)?.stock ?? 0;
+    return (catalogo.find((p) => p.id === productoId) ?? catalogoLocal.find((p) => p.id === productoId))?.stock ?? 0;
   }
 
   function agregar(p: Producto) {
@@ -401,7 +434,7 @@ export default function PuntoDeVenta() {
       { items: armarItemsVenta(), pagos },
       { items: carrito, total: totalVenta, metodo_pago: resumenMetodo, vuelto }
     );
-    setCatalogo(cacheOffline.descontarStock(pendiente.venta.items));
+    setCatalogoLocal(cacheOffline.descontarStock(pendiente.venta.items));
     setPendientes(colaOffline.listar().length);
     setCarrito([]);
     setModalCobro(false);
@@ -444,6 +477,8 @@ export default function PuntoDeVenta() {
       setCarrito([]);
       setModalCobro(false);
       setVentaRegistrada(venta); // abre el modal con vuelto + ticket opcional
+      // El catálogo del equipo también descuenta lo vendido (sin volver a bajarlo entero).
+      setCatalogoLocal(cacheOffline.descontarStock(armarItemsVenta()));
       void recargarProductos(obtenerFiltrosActuales()); // refleja el stock ya descontado con la misma paginación y filtros
     } catch (e) {
       setErrorAccion(mensajeDeError(e));
@@ -698,9 +733,9 @@ export default function PuntoDeVenta() {
                 />
               }
             />
-            {online && (
+            {(online ? paginados : paginadosOffline) && (
               <PaginacionControles
-                paginados={paginados}
+                paginados={online ? paginados : paginadosOffline}
                 page={page}
                 pageSize={pageSize}
                 onCambiarPage={setPage}

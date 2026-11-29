@@ -25,6 +25,9 @@ from app.modules.modulo_d_documentos.infrastructure.adapters.external.sql_egreso
 from app.modules.modulo_d_documentos.infrastructure.adapters.external.sql_metodo_pago_provider import (
     SqlMetodoPagoProvider,
 )
+from app.modules.modulo_d_documentos.infrastructure.adapters.external.sql_venta_reporte_provider import (
+    SqlVentaReporteProvider,
+)
 from app.modules.modulo_d_documentos.infrastructure.adapters.external.google_drive_adapter import (
     GoogleDriveAdapter,
 )
@@ -107,3 +110,11 @@ def get_egresos_data_provider(db: AsyncSession = Depends(get_db)):
 def get_metodo_pago_provider(db: AsyncSession = Depends(get_db)):
     """Recaudación por método, desde `pagos_venta`."""
     return SqlMetodoPagoProvider(db)
+
+
+def get_venta_reporte_provider(db: AsyncSession = Depends(get_db)):
+    """Ventas del período para los reportes, en tres consultas (no por HTTP).
+
+    Antes se pedían al propio backend por HTTP interno con un token "de sistema";
+    si esa llamada fallaba, el reporte salía en cero sin avisar."""
+    return SqlVentaReporteProvider(db)
