@@ -91,9 +91,15 @@ export default function MovimientosInventario() {
       ),
     },
     {
+      // Sin recortar: el nombre completo es lo que distingue presentaciones
+      // ("PEPSI - 1 500 L" vs "PEPSI - 500 ML").
       titulo: "Producto",
-      ancho: "160px",
-      render: (m) => <span className="font-medium text-zinc-800 truncate block" title={m.producto_nombre ?? `#${m.producto_id}`}>{m.producto_nombre ?? `#${m.producto_id}`}</span>,
+      ancho: "220px",
+      render: (m) => (
+        <span className="block break-words font-medium leading-snug text-zinc-800">
+          {m.producto_nombre ?? `#${m.producto_id}`}
+        </span>
+      ),
     },
     {
       titulo: "Tipo",
@@ -118,22 +124,22 @@ export default function MovimientosInventario() {
       ),
     },
     {
+      // Completo y en varias líneas si hace falta. La columna "Vinculado a" se
+      // quitó: casi siempre salía vacía; el n.º de ingreso va aquí debajo.
       titulo: "Motivo",
-      ancho: "150px",
       soloEscritorio: true,
-      render: (m) => <span className="truncate block" title={m.motivo ?? "—"}>{m.motivo ?? "—"}</span>,
-    },
-    {
-      titulo: "Vinculado a",
-      ancho: "120px",
-      soloEscritorio: true,
-      render: (m) => {
-        if (m.solicitud_ingreso_id) return `Ingreso #${m.solicitud_ingreso_id}`;
-        return "—";
-      },
+      render: (m) => (
+        <span className="block min-w-[12rem] break-words leading-snug text-zinc-600">
+          {m.motivo ?? "—"}
+          {m.solicitud_ingreso_id && (
+            <span className="mt-0.5 block text-xs text-zinc-400">Ingreso #{m.solicitud_ingreso_id}</span>
+          )}
+        </span>
+      ),
     },
     {
       titulo: "Registró",
+      ancho: "120px",
       soloEscritorio: true,
       render: (m) => <span className="font-medium text-zinc-800">{m.registrado_por_nombre}</span>,
     },

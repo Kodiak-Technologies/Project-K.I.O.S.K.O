@@ -7,7 +7,7 @@ from app.modules.modulo_d_documentos.application.generar_reporte_ventas_usecase 
 from app.modules.modulo_d_documentos.application.generar_reporte_mas_vendidos_usecase import GenerarReporteMasVendidosUseCase
 from app.modules.modulo_d_documentos.application.exportar_reporte_excel_usecase import ExportarReporteExcelUseCase
 from app.modules.modulo_d_documentos.infrastructure.dependencies import (
-    get_venta_data_provider,
+    get_venta_reporte_provider,
     get_configuracion_provider,
     get_reporte_generator,
     get_egresos_data_provider,
@@ -24,7 +24,7 @@ async def obtener_resumen(
     desde: str,
     hasta: str,
     usuario: Usuario = Depends(require_permission("reportes.ver")),
-    venta_data=Depends(get_venta_data_provider),
+    venta_data=Depends(get_venta_reporte_provider),
     egresos_data=Depends(get_egresos_data_provider),
     metodo_pago_data=Depends(get_metodo_pago_provider),
 ):
@@ -40,7 +40,7 @@ async def obtener_mas_vendidos(
     criterio: str = "unidades",
     orden: str = "mayor",
     usuario: Usuario = Depends(require_permission("reportes.ver")),
-    venta_data=Depends(get_venta_data_provider),
+    venta_data=Depends(get_venta_reporte_provider),
 ):
     use_case = GenerarReporteMasVendidosUseCase(venta_data)
     productos = await use_case.ejecutar(desde, hasta, criterio=criterio, orden=orden)
@@ -53,7 +53,7 @@ async def exportar_reporte(
     hasta: str,
     tipo: str = "resumen",
     usuario: Usuario = Depends(require_permission("reportes.ver")),
-    venta_data=Depends(get_venta_data_provider),
+    venta_data=Depends(get_venta_reporte_provider),
     config_data=Depends(get_configuracion_provider),
     egresos_data=Depends(get_egresos_data_provider),
     metodo_pago_data=Depends(get_metodo_pago_provider),

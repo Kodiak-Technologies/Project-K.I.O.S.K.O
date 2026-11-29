@@ -2,9 +2,10 @@
 // ventas se guardan en el navegador (localStorage) y se sincronizan solas al
 // volver la conexión. Ninguna venta se pierde:
 //  - cada venta local lleva un client_uuid ÚNICO → reintentar nunca duplica
-//  - el catálogo y el turno se cachean para poder seguir vendiendo sin backend
+//  - el catálogo COMPLETO y el turno se cachean para seguir vendiendo sin backend
 //  - si el servidor rechaza una venta al sincronizar (ej. otro cajero agotó el
 //    stock), queda marcada con su error para revisarla, nunca se descarta sola.
+import { productosHttpAdapter } from "../../modulo-b-inventario/services/productos.http-adapter";
 import type { Producto } from "../../modulo-b-inventario/types";
 import { ventasHttpAdapter } from "./ventas.http-adapter";
 import type { ItemVenta, NuevaVenta, TurnoCaja, Venta, VentaPendiente } from "../types";
@@ -13,6 +14,8 @@ const CLAVE_PENDIENTES = "kiosko_ventas_pendientes";
 const CLAVE_PRODUCTOS = "kiosko_productos_cache";
 const CLAVE_TURNO = "kiosko_turno_cache";
 const CLAVE_CARRITO = "kiosko_carrito_cache";
+/** Tope del backend para `page_size` en /productos. */
+const TAMANO_PAGINA_CATALOGO = 100;
 
 function leer<T>(clave: string, porDefecto: T): T {
   try {
@@ -80,12 +83,55 @@ export const colaOffline = {
 };
 
 // ---------- Cachés para operar sin backend ----------
+/** Solo lo que el POS necesita para buscar y vender: el caché ocupa menos. */
+function aligerar(p: Producto): Producto {
+  return {
+    id: p.id,
+    codigo: p.codigo,
+    nombre: p.nombre,
+    categoria_id: p.categoria_id,
+    categoria_nombre: p.categoria_nombre,
+    precio: p.precio,
+    precio_venta: p.precio_venta,
+    precio_compra_actual: 0,
+    stock: p.stock,
+    stock_minimo: p.stock_minimo,
+    activo: p.activo,
+    es_codigo_interno: p.es_codigo_interno,
+    creado_por_nombre: null,
+    actualizado_por_nombre: null,
+    created_at: null,
+    updated_at: null,
+  };
+}
+
 export const cacheOffline = {
   guardarProductos(productos: Producto[]) {
-    localStorage.setItem(CLAVE_PRODUCTOS, JSON.stringify(productos));
+    try {
+      localStorage.setItem(CLAVE_PRODUCTOS, JSON.stringify(productos.map(aligerar)));
+    } catch {
+      // Almacenamiento lleno o bloqueado: el POS sigue funcionando en memoria.
+    }
   },
   productos(): Producto[] {
     return leer<Producto[]>(CLAVE_PRODUCTOS, []);
+  },
+  /**
+   * Baja TODO el catálogo activo (todas las páginas) y lo guarda en el equipo.
+   *
+   * Antes solo quedaba en caché la página a la vista (20 productos, y filtrada
+   * por la última búsqueda): sin internet, buscar cualquier otro producto no
+   * encontraba nada aunque existiera.
+   */
+  async refrescarCatalogo(): Promise<Producto[]> {
+    const primera = await productosHttpAdapter.listar({ page: 1, page_size: TAMANO_PAGINA_CATALOGO, activo: true });
+    const restantes = await Promise.all(
+      Array.from({ length: Math.max(0, primera.total_pages - 1) }, (_, i) =>
+        productosHttpAdapter.listar({ page: i + 2, page_size: TAMANO_PAGINA_CATALOGO, activo: true })
+      )
+    );
+    cacheOffline.guardarProductos([primera, ...restantes].flatMap((r) => r.items));
+    return cacheOffline.productos();
   },
   /** Descuenta stock del caché local para no sobrevender mientras no hay internet. */
   descontarStock(items: { producto_id: number; cantidad: number }[]) {

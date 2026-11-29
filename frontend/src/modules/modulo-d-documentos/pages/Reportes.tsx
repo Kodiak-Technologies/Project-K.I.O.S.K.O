@@ -76,7 +76,7 @@ function presets() {
 }
 
 export default function Reportes() {
-  const { resumen, masVendidos, cargando, error, noDisponible, generar, generarMasVendidos, exportar } = useReportes();
+  const { resumen, masVendidos, cargando, cargandoMasVendidos, error, noDisponible, generar, generarMasVendidos, exportar } = useReportes();
   const [desde, setDesde] = useState("");
   const [hasta, setHasta] = useState("");
   const [criterio, setCriterio] = useState<"unidades" | "monto">("unidades");
@@ -195,10 +195,9 @@ export default function Reportes() {
     },
   ];
 
-  const datosTopProductos = (resumen && orden === "mayor"
-    ? resumen.top_productos
-    : masVendidos
-  ).map((p) => ({
+  // Siempre de /mas-vendidos: respeta Unidades/Monto (el top del resumen viene
+  // ordenado solo por monto).
+  const datosTopProductos = masVendidos.map((p) => ({
     nombreCompleto: p.nombre,
     name: recortarNombre(p.nombre, 3, 22),
     cantidad: p.cantidad,
@@ -578,6 +577,10 @@ export default function Reportes() {
               </div>
             }
           >
+            <div
+              aria-busy={cargandoMasVendidos}
+              className={`transition-opacity duration-200 ${cargandoMasVendidos ? "pointer-events-none opacity-50" : ""}`}
+            >
             {datosTopProductos.length > 0 && (
               <div className="p-4">
                 <ResponsiveContainer width="100%" height={Math.max(280, datosTopProductos.length * 45)}>
@@ -640,12 +643,13 @@ export default function Reportes() {
               sinRedondeoSuperior
               minAncho="0"
               columnas={columnasTop}
-              filas={orden === "mayor" ? resumen.top_productos : masVendidos}
+              filas={masVendidos}
               claveDe={(p) => p.nombre}
               vacio={
                 <EmptyState icono={BarChart3} titulo="Sin datos" descripcion="No hubo ventas en el período." />
               }
             />
+            </div>
           </Card>
         </div>
       )}
