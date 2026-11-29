@@ -2,7 +2,7 @@
 // Todos lo ven y pueden registrar pagos (entran a la caja del turno actual).
 // Solo el ADMIN asigna el límite mensual y registra créditos ya pagados.
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { AlertTriangle, ChevronDown, HandCoins, ReceiptText, Search, UserPlus, Users, Wallet } from "lucide-react";
+import { AlertTriangle, ChevronDown, Eye, EyeOff, HandCoins, ReceiptText, Search, UserPlus, Users, Wallet } from "lucide-react";
 import {
   Alert,
   Badge,
@@ -546,10 +546,16 @@ export default function Fiados() {
             />
           </div>
           {esAdmin && (
-            <label className="flex items-center gap-2 text-sm text-zinc-600">
-              <input type="checkbox" checked={verInactivos} onChange={(e) => setVerInactivos(e.target.checked)} />
-              Ver desactivados
-            </label>
+            // Interruptor con el mismo estilo que los filtros de Reportes: se nota
+            // a simple vista si está activo (antes era un checkbox suelto).
+            <Button
+              variante={verInactivos ? "primario" : "secundario"}
+              aria-pressed={verInactivos}
+              icono={verInactivos ? <Eye className="h-4 w-4" /> : <EyeOff className="h-4 w-4" />}
+              onClick={() => setVerInactivos((v) => !v)}
+            >
+              {verInactivos ? "Mostrando desactivados" : "Ver desactivados"}
+            </Button>
           )}
         </div>
 
