@@ -6,6 +6,8 @@ export interface VentasPort {
   anular(id: number, motivo: string): Promise<Venta>;
   /** Devolución parcial: líneas (detalle_id) y cantidades a reponer. */
   devolver(id: number, items: { detalle_id: number; cantidad: number }[], motivo: string): Promise<Venta>;
+  /** Una venta con sus items y pagos. */
+  obtener(id: number): Promise<Venta>;
   listar(
     desde?: string,
     hasta?: string,
