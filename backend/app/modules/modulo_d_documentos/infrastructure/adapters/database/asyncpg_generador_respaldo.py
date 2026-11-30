@@ -10,52 +10,20 @@ El archivo resultante tiene, en orden:
   3. setval de cada secuencia.
 No incluye la estructura (CREATE TABLE): al restaurar, el esquema ya tiene que
 existir (`alembic upgrade head`). Lo restaura `scripts/restaurar_respaldo.py`.
+
+Formato: cada sentencia ocupa UNA sola línea. Los textos con saltos de línea o
+barras invertidas se escriben como `E'...'` con `\\n`, `\\r` y `\\\\`; así el
+archivo también se puede leer y filtrar línea por línea sin partir un INSERT.
 """
 
 import io
+import math
 from datetime import date, datetime, time, timezone
 from decimal import Decimal
+from urllib.parse import unquote, urlsplit
 
 from app.modules.modulo_d_documentos.domain.ports.generador_respaldo_port import GeneradorRespaldoPort
 from app.shared.database.asyncpg_directo import conectar
-
-# Orden de tablas respetando foreign keys.
-#
-# OJO al tocar esta lista: las tablas de la BD que no estén aquí se vuelcan al
-# final en orden alfabético, lo que puede romper el orden de las FK al
-# restaurar. Debe coincidir con `db/schema.sql`.
-TABLAS_ORDEN = [
-    # Módulo A — seguridad
-    "roles",
-    "permisos",
-    "rol_permisos",
-    "usuarios",
-    "sesiones",
-    "bitacora_auditoria",
-    "configuracion_negocio",
-    # Módulo B — inventario
-    "categorias",
-    "proveedores",
-    "productos",
-    "solicitudes_ingreso",
-    "detalle_solicitud",
-    "pagos_proveedor",
-    "movimientos_inventario",
-    "historial_precios",
-    # Módulo C — ventas y caja
-    "metodos_pago",
-    "turnos_caja",
-    "arqueos",
-    "ventas",
-    "detalles_venta",
-    "pagos_venta",
-    "anulaciones",
-    # Módulo D — documentos
-    "notificaciones",
-    "config_notificaciones",
-    "respaldos",
-    "oauth_tokens",
-]
 
 # Tablas que NO se respaldan:
 # - oauth_tokens: el refresh token de Google Drive quedaría en texto plano en el
@@ -66,36 +34,142 @@ TABLAS_ORDEN = [
 # - alembic_version: la versión del esquema la maneja Alembic, no el respaldo.
 TABLAS_EXCLUIDAS = frozenset({"oauth_tokens", "sesiones", "respaldos", "alembic_version"})
 
+_SQL_FKS = """
+    SELECT h.relname AS hijo, p.relname AS padre, a.attname AS columna
+    FROM pg_constraint k
+    JOIN pg_class h ON h.oid = k.conrelid
+    JOIN pg_class p ON p.oid = k.confrelid
+    JOIN pg_namespace n ON n.oid = h.relnamespace
+    JOIN pg_attribute a ON a.attrelid = k.conrelid AND a.attnum = ANY (k.conkey)
+    WHERE k.contype = 'f' AND n.nspname = 'public'
+"""
+
 
 def parsear_database_url(url: str) -> dict:
-    """Extrae host, port, user, password, dbname de DATABASE_URL."""
-    raw = url.replace("postgresql+asyncpg://", "").replace("postgresql://", "")
-    auth, _, host_db = raw.rpartition("@")
-    user, _, password = auth.partition(":")
-    host_port, _, dbname = host_db.partition("/")
-    dbname = dbname.split("?", 1)[0]
-    host, _, port = host_port.partition(":")
+    """Extrae host, port, user, password, dbname de DATABASE_URL.
+
+    Decodifica el usuario y la contraseña (`%40` -> `@`), igual que SQLAlchemy:
+    sin esto, una contraseña con caracteres especiales funciona en la app pero
+    falla en el respaldo.
+    """
+    partes = urlsplit(url.replace("postgresql+asyncpg://", "postgresql://", 1))
     return {
-        "host": host,
-        "port": int(port) if port else 5432,
-        "user": user,
-        "password": password,
-        "dbname": dbname,
+        "host": partes.hostname or "",
+        "port": partes.port or 5432,
+        "user": unquote(partes.username or ""),
+        "password": unquote(partes.password or ""),
+        "dbname": unquote(partes.path.lstrip("/")),
     }
 
 
+def _literal_texto(s: str) -> str:
+    if "\\" in s or "\n" in s or "\r" in s:
+        s = s.replace("\\", "\\\\").replace("'", "''").replace("\n", "\\n").replace("\r", "\\r")
+        return f"E'{s}'"
+    return "'" + s.replace("'", "''") + "'"
+
+
 def escapar_valor(valor) -> str:
-    """Convierte un valor Python a literal SQL."""
+    """Convierte un valor Python a literal SQL de una sola línea."""
     if valor is None:
         return "NULL"
     if isinstance(valor, bool):
         return "TRUE" if valor else "FALSE"
-    if isinstance(valor, (int, float, Decimal)):
+    if isinstance(valor, int):
         return str(valor)
+    if isinstance(valor, float):
+        return repr(valor) if math.isfinite(valor) else f"'{valor}'"
+    if isinstance(valor, Decimal):
+        return str(valor) if valor.is_finite() else f"'{valor}'"
     if isinstance(valor, (datetime, date, time)):
         return f"'{valor.isoformat()}'"
-    s = str(valor).replace("'", "''")
-    return f"'{s}'"
+    if isinstance(valor, (bytes, bytearray, memoryview)):
+        return f"'\\x{bytes(valor).hex()}'"
+    return _literal_texto(str(valor))
+
+
+def dividir_sentencias(sql: str) -> list[str]:
+    """Parte un .sql en sentencias (sin el `;` final), respetando las comillas.
+
+    Entiende '...' (con '' escapado), E'...' (con barras invertidas), "..." y
+    comentarios `--`. Sirve también para respaldos viejos, que escribían los
+    saltos de línea tal cual dentro de los textos.
+    """
+    sentencias: list[str] = []
+    trozos: list[str] = []
+    n = len(sql)
+    inicio = 0
+    i = 0
+
+    def cerrar(fin: int) -> None:
+        trozos.append(sql[inicio:fin])
+        sentencia = "".join(trozos).strip()
+        trozos.clear()
+        if sentencia:
+            sentencias.append(sentencia)
+
+    while i < n:
+        c = sql[i]
+        if c == "'":
+            es_e = i > 0 and sql[i - 1] in "Ee" and (i < 2 or not (sql[i - 2].isalnum() or sql[i - 2] == "_"))
+            i += 1
+            while i < n:
+                if es_e and sql[i] == "\\":
+                    i += 2
+                    continue
+                if sql[i] == "'":
+                    if i + 1 < n and sql[i + 1] == "'":
+                        i += 2
+                        continue
+                    break
+                i += 1
+            i += 1
+        elif c == '"':
+            i += 1
+            while i < n:
+                if sql[i] == '"':
+                    if i + 1 < n and sql[i + 1] == '"':
+                        i += 2
+                        continue
+                    break
+                i += 1
+            i += 1
+        elif c == "-" and sql.startswith("--", i):
+            fin = sql.find("\n", i)
+            fin = n if fin == -1 else fin
+            trozos.append(sql[inicio:i])
+            inicio = i = fin
+        elif c == ";":
+            cerrar(i)
+            inicio = i = i + 1
+        else:
+            i += 1
+
+    cerrar(n)
+    return sentencias
+
+
+def ordenar_por_dependencias(tablas: set[str], fks: list[tuple[str, str]]) -> list[str]:
+    """Padres antes que hijos según las FK reales de la BD (orden estable).
+
+    Ignora las autorreferencias. Si hubiera un ciclo, lo rompe por orden
+    alfabético (al restaurar las FK están desactivadas, así que no falla).
+    """
+    padres: dict[str, set[str]] = {t: set() for t in tablas}
+    for hijo, padre in fks:
+        if hijo in tablas and padre in tablas and hijo != padre:
+            padres[hijo].add(padre)
+
+    orden: list[str] = []
+    colocadas: set[str] = set()
+    pendientes = set(tablas)
+    while pendientes:
+        listas = sorted(t for t in pendientes if padres[t] <= colocadas) or [min(pendientes)]
+        for t in listas:
+            orden.append(t)
+            colocadas.add(t)
+            pendientes.discard(t)
+    return orden
 
 
 async def volcar(conn) -> str:
@@ -108,8 +182,14 @@ async def volcar(conn) -> str:
     tablas_bd = await conn.fetch("SELECT tablename FROM pg_tables WHERE schemaname = 'public'")
     nombres_bd = {t["tablename"] for t in tablas_bd} - TABLAS_EXCLUIDAS
 
-    tablas_a_volcar = [t for t in TABLAS_ORDEN if t in nombres_bd]
-    tablas_a_volcar.extend(sorted(nombres_bd - set(tablas_a_volcar)))
+    fks = await conn.fetch(_SQL_FKS)
+    tablas_a_volcar = ordenar_por_dependencias(nombres_bd, [(f["hijo"], f["padre"]) for f in fks])
+    # Columnas que apuntan a su propia tabla (p. ej. usuarios.deleted_by): se
+    # insertan en NULL y se completan con UPDATE al final de la tabla.
+    autorreferencias: dict[str, set[str]] = {}
+    for f in fks:
+        if f["hijo"] == f["padre"]:
+            autorreferencias.setdefault(f["hijo"], set()).add(f["columna"])
 
     datos_tablas: dict[str, tuple[list[str], list]] = {}
     for tabla in tablas_a_volcar:
@@ -135,27 +215,23 @@ async def volcar(conn) -> str:
 
     for tabla, (nombres_col, filas) in datos_tablas.items():
         buffer.write(f"-- Tabla: {tabla} ({len(filas)} registros)\n")
-
-        # usuarios.deleted_by es FK a la misma tabla: se inserta sin esa columna
-        # y luego se restaura con UPDATE.
-        if tabla == "usuarios" and "deleted_by" in nombres_col:
-            cols_sin_deleted = [c for c in nombres_col if c != "deleted_by"]
-            cols = ", ".join(f'"{c}"' for c in cols_sin_deleted)
-            ids_con_deleted: list[tuple[int, int]] = []
-            for fila in filas:
-                if fila["deleted_by"] is not None:
-                    ids_con_deleted.append((fila["id"], fila["deleted_by"]))
-                vals = ", ".join(escapar_valor(fila[c]) for c in cols_sin_deleted)
-                buffer.write(f'INSERT INTO "{tabla}" ({cols}) VALUES ({vals});\n')
-            if ids_con_deleted:
-                buffer.write("-- Restaurar deleted_by (FK autorreferencial)\n")
-                for uid, deleted_by in ids_con_deleted:
-                    buffer.write(f"UPDATE usuarios SET deleted_by = {deleted_by} WHERE id = {uid};\n")
-        else:
-            cols = ", ".join(f'"{n}"' for n in nombres_col)
-            for fila in filas:
-                vals = ", ".join(escapar_valor(fila[n]) for n in nombres_col)
-                buffer.write(f'INSERT INTO "{tabla}" ({cols}) VALUES ({vals});\n')
+        diferidas = sorted(autorreferencias.get(tabla, set()) & set(nombres_col))
+        if "id" not in nombres_col:
+            diferidas = []
+        cols_insert = [c for c in nombres_col if c not in diferidas]
+        cols = ", ".join(f'"{c}"' for c in cols_insert)
+        updates: list[str] = []
+        for fila in filas:
+            vals = ", ".join(escapar_valor(fila[c]) for c in cols_insert)
+            buffer.write(f'INSERT INTO "{tabla}" ({cols}) VALUES ({vals});\n')
+            asignaciones = [f'"{c}" = {escapar_valor(fila[c])}' for c in diferidas if fila[c] is not None]
+            if asignaciones:
+                updates.append(
+                    f'UPDATE "{tabla}" SET {", ".join(asignaciones)} WHERE "id" = {escapar_valor(fila["id"])};\n'
+                )
+        if updates:
+            buffer.write("-- Restaurar FK autorreferencial\n")
+            buffer.writelines(updates)
         buffer.write("\n")
 
     buffer.write("-- Resetear secuencias\n")

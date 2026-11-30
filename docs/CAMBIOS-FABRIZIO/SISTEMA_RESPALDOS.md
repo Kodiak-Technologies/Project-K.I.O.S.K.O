@@ -86,8 +86,17 @@ Ejemplo de calendario (hoy = miércoles 31):
 
 Generado por `asyncpg_generador_respaldo.py`, solo datos:
 1. `DELETE` de cada tabla en orden inverso de FK.
-2. `INSERT` fila por fila. `usuarios.deleted_by` (FK a sí misma) se inserta aparte con `UPDATE`.
+2. `INSERT` fila por fila. Las columnas con FK a su propia tabla (p. ej. `usuarios.deleted_by`)
+   se insertan en NULL y se completan con `UPDATE`.
 3. `setval` de cada secuencia (se omiten las de tablas vacías).
+
+**Una sentencia por línea.** Los textos con saltos de línea o barras invertidas se escriben como
+`E'...'` (`\n`, `\r`, `\\`). Antes se escribían tal cual y el restore, que leía línea por línea,
+partía esos `INSERT` y abortaba (la BD de pruebas tiene ~6.500 textos así).
+
+El orden de las tablas se calcula de las FK reales de la BD (`pg_constraint`), así que incluye
+tablas nuevas sin tocar ninguna lista. La contraseña de `DATABASE_URL` se decodifica (`%40` → `@`)
+igual que hace SQLAlchemy.
 
 Tablas **excluidas**:
 - `oauth_tokens`: el refresh token de Drive no debe vivir en el propio Drive, y restaurar uno
@@ -95,8 +104,6 @@ Tablas **excluidas**:
 - `sesiones`: tras restaurar, todos vuelven a iniciar sesión.
 - `respaldos`: el historial es de la BD viva.
 - `alembic_version`: la versión del esquema la maneja Alembic.
-
-`TABLAS_ORDEN` debe coincidir con `db/schema.sql`; una tabla que falte se vuelca al final.
 
 ## 6. Restaurar
 
@@ -108,12 +115,19 @@ python -m scripts.restaurar_respaldo                                 # interacti
 python -m scripts.restaurar_respaldo tienda_sistema_20261128_030004.sql  # directo, SIN confirmación
 ```
 
-Qué hace, dentro de una transacción (si algo falla, `ROLLBACK`):
-1. Desactiva los triggers de inmutabilidad (`bitacora_auditoria`, `historial_precios`).
+Qué hace, dentro de una transacción (si algo falla, `ROLLBACK` y la BD queda como estaba):
+1. `SET LOCAL session_replication_role = 'replica'`: no se disparan FKs ni triggers de usuario
+   (inmutabilidad de bitácora, historial de precios, comprobantes…), así que el orden no importa
+   y funciona con tablas que el script no conoce. Se revierte solo al terminar la transacción.
 2. Vacía todas las tablas **excepto** `respaldos`, `oauth_tokens` y `alembic_version`.
-3. Con `session_replication_role = 'replica'` ejecuta los `INSERT`/`UPDATE`/`setval` del archivo
-   (salta los de las tablas preservadas, por si el archivo es anterior a este cambio).
-4. Reactiva FKs y triggers.
+3. Ejecuta los `INSERT`/`UPDATE`/`setval` del archivo en lotes de 500 (salta los de las tablas
+   preservadas, por si el archivo es anterior a este cambio). Las sentencias se separan respetando
+   comillas, así que también restaura respaldos viejos con saltos de línea dentro de los textos.
+4. En `respaldos` y `oauth_tokens` conserva el `usuario_id` si ese usuario existe en el respaldo;
+   si no, lo pone en NULL.
+
+Probado contra la BD de pruebas (≈57.500 sentencias, ~90 s desde local): las 30 tablas quedan
+idénticas (conteo + md5 por tabla) y sin FKs rotas.
 
 Requisitos: el esquema ya creado (`alembic upgrade head`), `.env` con `DATABASE_URL`,
 `GOOGLE_DRIVE_CLIENT_ID`, `GOOGLE_DRIVE_CLIENT_SECRET`, y Drive autorizado (token en `oauth_tokens`).
