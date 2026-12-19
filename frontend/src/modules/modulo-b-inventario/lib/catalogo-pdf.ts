@@ -67,8 +67,19 @@ function finalDeTabla(doc: jsPDF): number {
   return (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY;
 }
 
-/** Genera el PDF y lo descarga. */
-export function descargarCatalogoPdf(productos: Producto[], { fecha, desdeCopiaLocal }: OpcionesCatalogoPdf): void {
+export interface CatalogoPdf {
+  archivo: Blob;
+  nombre: string;
+}
+
+/**
+ * Arma el PDF y lo devuelve; NO lo descarga. La descarga la tiene que disparar
+ * un toque de la usuaria sobre un enlace real (ver BotonCatalogoPdf): como antes
+ * hay que esperar al backend, el navegador del celular ya no lo toma como un
+ * gesto suyo y bloquea la descarga automática (o la ventana emergente que usa
+ * jsPDF como plan B en Safari/iOS).
+ */
+export function generarCatalogoPdf(productos: Producto[], { fecha, desdeCopiaLocal }: OpcionesCatalogoPdf): CatalogoPdf {
   const doc = new jsPDF({ unit: "pt", format: "a4" });
   const ancho = doc.internal.pageSize.getWidth();
   const alto = doc.internal.pageSize.getHeight();
@@ -223,7 +234,7 @@ export function descargarCatalogoPdf(productos: Producto[], { fecha, desdeCopiaL
   for (const s of secciones) doc.outline.add(raiz, `${s.categoria} (${s.productos.length})`, { pageNumber: s.pagina });
 
   doc.setProperties({ title: `Catálogo de precios ${fechaTexto}`, subject: "Lista de productos y precios" });
-  doc.save(nombreArchivo(fecha));
+  return { archivo: doc.output("blob"), nombre: nombreArchivo(fecha) };
 }
 
 function pie(doc: jsPDF, n: number, total: number, ancho: number, alto: number) {
