@@ -49,6 +49,7 @@ import { useCategorias } from "../../modulo-b-inventario/hooks/useCategorias";
 import { useProductos } from "../../modulo-b-inventario/hooks/useProductos";
 import { productosHttpAdapter } from "../../modulo-b-inventario/services/productos.http-adapter";
 import type { FiltrosProductos, PaginadosResponse, Producto } from "../../modulo-b-inventario/types";
+import { BotonCatalogoPdf } from "../components/BotonCatalogoPdf";
 import { ModalCobro } from "../components/ModalCobro";
 import { ModalVentaRegistrada } from "../components/ModalVentaRegistrada";
 import { useCaja } from "../hooks/useCaja";
@@ -144,6 +145,7 @@ export default function PuntoDeVenta() {
   const [modalCobro, setModalCobro] = useState(false);
   const [ventaRegistrada, setVentaRegistrada] = useState<Venta | null>(null);
   const [mensaje, setMensaje] = useState<string | null>(null);
+  const [errorPdf, setErrorPdf] = useState<string | null>(null);
   const [avisoEscaneo, setAvisoEscaneo] = useState<string | null>(null);
   const [errorAccion, setErrorAccion] = useState<string | null>(null);
   const [procesando, setProcesando] = useState(false);
@@ -565,6 +567,8 @@ export default function PuntoDeVenta() {
             ) : (
               <Badge tono="alerta">Caja cerrada — Abre turno</Badge>
             )}
+            {/* Lista de precios para consultar si se corta la luz o el internet */}
+            <BotonCatalogoPdf compacto onError={setErrorPdf} />
           </div>
         }
       />
@@ -577,6 +581,11 @@ export default function PuntoDeVenta() {
       {mensaje && (
         <div className="mb-4">
           <Alert tono="exito">{mensaje}</Alert>
+        </div>
+      )}
+      {errorPdf && (
+        <div className="mb-4">
+          <Alert tono="peligro">{errorPdf}</Alert>
         </div>
       )}
 
