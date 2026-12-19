@@ -27,6 +27,7 @@ import {
   type Columna,
 } from "../../../shared/components/ui";
 import { mensajeDeError } from "../../../shared/lib/http-client";
+import { BotonCatalogoPdf } from "../../modulo-c-ventas/components/BotonCatalogoPdf";
 import { ModalConfirmacion } from "../components/ModalConfirmacion";
 import { ModalGestionCategorias } from "../components/ModalGestionCategorias";
 import { PaginacionControles } from "../components/PaginacionControles";
@@ -633,6 +634,7 @@ export default function Catalogo() {
                 Nueva categoría
               </Button>
             </div>
+            <BotonCatalogoPdf className="w-full justify-center sm:w-auto" onError={setErrorAccion} />
             <Button
               onClick={empezarAlta}
               disabled={editandoId !== null}

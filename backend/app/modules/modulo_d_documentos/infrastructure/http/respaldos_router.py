@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import Response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.modules.modulo_a_seguridad.infrastructure.adapters.database.models import UsuarioModel
 from app.modules.modulo_a_seguridad.infrastructure.dependencies import require_role
 from app.modules.modulo_a_seguridad.domain.entities import Usuario
+from app.modules.modulo_d_documentos import module_container
 from app.modules.modulo_d_documentos.infrastructure.dependencies import (
     get_respaldo_repository,
     get_drive_storage,
@@ -16,11 +17,31 @@ from app.modules.modulo_d_documentos.infrastructure.http.schemas import (
     RespaldosPaginadosResponse,
 )
 from app.shared.kernel.exceptions import ValidacionError
-from app.modules.modulo_d_documentos.application.crear_respaldo_usecase import (
-    ObtenerRutaRespaldoUseCase,
+from app.modules.modulo_d_documentos.application.descargar_respaldo_usecase import (
+    DescargarRespaldoUseCase,
 )
 
 router = APIRouter(prefix="/respaldos", tags=["Documentos"])
+
+
+@router.post("", response_model=RespaldoResponse, status_code=status.HTTP_201_CREATED)
+async def generar_respaldo(
+    usuario: Usuario = Depends(require_role("ADMIN")),
+    db: AsyncSession = Depends(get_db),
+):
+    """Botón «Generar respaldo ahora»: siempre crea uno nuevo, aunque ya haya uno de hoy."""
+    resultado = await module_container.ejecutar_respaldo_usecase(db).ejecutar(
+        forzar=True, usuario_id=usuario.id
+    )
+    # Se confirma antes de responder, también si falló: la fila FALLIDA y el
+    # aviso quedan registrados.
+    await db.commit()
+    if resultado.fallido:
+        raise HTTPException(
+            status.HTTP_502_BAD_GATEWAY,
+            f"No se pudo generar el respaldo. {resultado.error}",
+        )
+    return RespaldoResponse.desde_entidad(resultado.respaldo, usuario_nombre=usuario.nombre)
 
 
 @router.get("", response_model=RespaldosPaginadosResponse)
@@ -65,7 +86,7 @@ async def descargar_respaldo(
     respaldo_repo=Depends(get_respaldo_repository),
     drive_storage=Depends(get_drive_storage),
 ):
-    use_case = ObtenerRutaRespaldoUseCase(respaldo_repo, drive_storage)
+    use_case = DescargarRespaldoUseCase(respaldo_repo, drive_storage)
     contenido, nombre = await use_case.ejecutar(respaldo_id)
     return Response(
         content=contenido,

@@ -63,7 +63,12 @@ from app.shared.http.middlewares import registrar_middlewares
 
 logger = logging.getLogger(__name__)
 
-TAREA_RESPALDO_INTERVALO = 86400  # 1 día
+# Nota: el respaldo diario de la BD, la limpieza de respaldos vencidos y la
+# purga de notificaciones antiguas YA NO corren en un bucle dentro del proceso.
+# Cloud Run apaga el servidor sin tráfico y le quita la CPU fuera de las
+# peticiones, así que el bucle casi nunca llegaba a las 3 AM. Ahora las dispara
+# Cloud Scheduler llamando a `POST /tareas/diaria` (ver
+# modulo_d_documentos/infrastructure/http/tareas_router.py y backend/DEPLOY.md §7).
 
 # Nota: la tarea periódica de reintento de subidas a Drive
 # (`modulo_d_documentos/infrastructure/tasks/reintentar_subidas.py`) NO se
@@ -73,30 +78,6 @@ TAREA_RESPALDO_INTERVALO = 86400  # 1 día
 # dejarla apagada porque, tal como está, re-sube TODAS las ventas de los
 # últimos 7 días cada 5 minutos (no lleva registro de lo ya subido) y duplica
 # archivos en Drive. Las notas se siguen subiendo al registrar cada venta.
-
-
-async def _ejecutar_tarea_respaldos() -> None:
-    from app.modules.modulo_d_documentos.infrastructure.tasks.respaldo_automatico import (
-        respaldo_automatico_diario,
-        limpiar_respaldos_expirados,
-    )
-    from app.modules.modulo_d_documentos.infrastructure.tasks.purgar_notificaciones import (
-        purgar_notificaciones_antiguas,
-    )
-    while True:
-        try:
-            await respaldo_automatico_diario()
-        except Exception as e:
-            logger.error("Error en respaldo automático: %s", str(e))
-        try:
-            await limpiar_respaldos_expirados()
-        except Exception as e:
-            logger.error("Error limpiando respaldos expirados: %s", str(e))
-        try:
-            await purgar_notificaciones_antiguas()
-        except Exception as e:
-            logger.error("Error purgando notificaciones antiguas: %s", str(e))
-        await asyncio.sleep(TAREA_RESPALDO_INTERVALO)
 
 
 async def _ejecutar_cierre_automatico_background() -> None:
@@ -137,9 +118,6 @@ async def lifespan(app: FastAPI):
     # del sistema arranca igual: ver esquema_fiados.py.
     await asegurar_esquema_fiados(engine)
 
-    # Iniciamos todas las tareas en segundo plano que provienen de ambos lados
-    logger.info("Iniciando tareas en segundo plano...")
-
     # Cierre automático de caja DESACTIVADO temporalmente. El servidor corre en
     # UTC (Cloud Run), así que su "medianoche" cae ~19:00-20:00 hora Perú
     # (UTC-5) y estaba cerrando el turno del cajero a las 8pm, en plena jornada.
@@ -147,15 +125,12 @@ async def lifespan(app: FastAPI):
     # use case y `_ejecutar_cierre_automatico_background()` quedan intactos para
     # reactivarlo cuando corresponda. NO afecta al cierre/cuadre manual (/caja/cerrar).
     # task_cierre = asyncio.create_task(_ejecutar_cierre_automatico_background())
-    task_respaldos = asyncio.create_task(_ejecutar_tarea_respaldos())
 
     try:
         yield
     finally:
-        # Se asegura de cancelar absolutamente todas al apagar el server
-        logger.info("Deteniendo tareas en segundo plano...")
         # task_cierre.cancel()
-        task_respaldos.cancel()
+        pass
 
 
 app = FastAPI(title="Tienda Sistema API", docs_url="/docs", lifespan=lifespan)
@@ -187,12 +162,14 @@ from app.modules.modulo_d_documentos.infrastructure.http.reportes_router import 
 from app.modules.modulo_d_documentos.infrastructure.http.notificaciones_router import router as notificaciones_router
 from app.modules.modulo_d_documentos.infrastructure.http.respaldos_router import router as respaldos_router
 from app.modules.modulo_d_documentos.infrastructure.http.drive_router import router as drive_router
+from app.modules.modulo_d_documentos.infrastructure.http.tareas_router import router as tareas_router
 
 app.include_router(notas_venta_router)
 app.include_router(reportes_router)
 app.include_router(notificaciones_router)
 app.include_router(respaldos_router)
 app.include_router(drive_router)
+app.include_router(tareas_router)
 
 
 @app.get("/health", tags=["Infra"])

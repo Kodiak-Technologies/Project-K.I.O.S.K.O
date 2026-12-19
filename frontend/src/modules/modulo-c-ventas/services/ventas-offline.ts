@@ -12,6 +12,8 @@ import type { ItemVenta, NuevaVenta, TurnoCaja, Venta, VentaPendiente } from "..
 
 const CLAVE_PENDIENTES = "kiosko_ventas_pendientes";
 const CLAVE_PRODUCTOS = "kiosko_productos_cache";
+/** Cuándo se bajó por última vez el catálogo completo (ISO). */
+const CLAVE_PRODUCTOS_FECHA = "kiosko_productos_cache_fecha";
 const CLAVE_TURNO = "kiosko_turno_cache";
 const CLAVE_CARRITO = "kiosko_carrito_cache";
 /** Tope del backend para `page_size` en /productos. */
@@ -131,7 +133,17 @@ export const cacheOffline = {
       )
     );
     cacheOffline.guardarProductos([primera, ...restantes].flatMap((r) => r.items));
+    try {
+      localStorage.setItem(CLAVE_PRODUCTOS_FECHA, new Date().toISOString());
+    } catch {
+      // Sin almacenamiento: solo se pierde la fecha de la copia.
+    }
     return cacheOffline.productos();
+  },
+  /** Fecha de la última descarga completa del catálogo, o null si nunca se bajó. */
+  fechaCatalogo(): Date | null {
+    const iso = localStorage.getItem(CLAVE_PRODUCTOS_FECHA);
+    return iso ? new Date(iso) : null;
   },
   /** Descuenta stock del caché local para no sobrevender mientras no hay internet. */
   descontarStock(items: { producto_id: number; cantidad: number }[]) {

@@ -46,5 +46,8 @@ export function useRespaldos() {
     }
   }, []);
 
-  return { respaldos, paginados, cargando, error, noDisponible, recargar, descargar };
+  /** Lanza el error al llamador: la página lo muestra sin ocultar la tabla. */
+  const generar = useCallback(() => respaldosHttpAdapter.generar(), []);
+
+  return { respaldos, paginados, cargando, error, noDisponible, recargar, descargar, generar };
 }

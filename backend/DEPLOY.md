@@ -18,7 +18,7 @@ guarda en **Artifact Registry** y corre en **Cloud Run**. La base de datos es **
 | Región | `us-west2` |
 | Servicio Cloud Run | `kiosko-backend` |
 | Repo Artifact Registry | `kiosko` (formato Docker) |
-| Secretos (Secret Manager) | 13 secretos (core + todo el Módulo D). Ver mapeo en §3 |
+| Secretos (Secret Manager) | 14 secretos (core + todo el Módulo D + `CRON_TOKEN`). Ver mapeo en §3 |
 | Service Account del build | `1049232196871-compute@developer.gserviceaccount.com` |
 | URL pública | https://kiosko-backend-1049232196871.us-west2.run.app |
 
@@ -120,7 +120,7 @@ carga desde tu `.env`. Solo quedan como env vars en `cloudbuild.yaml` los valore
 del entorno** (que en tu `.env` local apuntan a otra cosa): `ENVIRONMENT`, `CORS_ORIGINS`,
 `CORS_ORIGIN_REGEX` y `GOOGLE_DRIVE_REDIRECT_URI` (usa la URL de prod, no `localhost:8000`).
 
-Mapeo `.env` → Secret Manager (13 secretos):
+Mapeo `.env` → Secret Manager (14 secretos):
 
 | Clave en `.env` | Secreto | |
 |---|---|---|
@@ -137,13 +137,14 @@ Mapeo `.env` → Secret Manager (13 secretos):
 | `SMTP_PASS` | `kiosko-smtp-pass` | Correo |
 | `CORREO_REMITENTE` | `kiosko-correo-remitente` | Correo |
 | `CORREO_DESTINO` | `kiosko-correo-destino` | Correo |
+| `CRON_TOKEN` | `kiosko-cron-token` | Respaldo diario (§7) |
 
 > `GOOGLE_DRIVE_REDIRECT_URI` **no** está en la tabla a propósito: es específico del entorno
 > (prod ≠ localhost). Vive en `--set-env-vars` de `cloudbuild.yaml`.
 
 ### 3.a — En bloque desde el `.env` (recomendado)
 
-`scripts/subir-secretos.ps1` lee esas 13 claves de tu `.env` y sube cada una como **nueva
+`scripts/subir-secretos.ps1` lee esas 14 claves de tu `.env` y sube cada una como **nueva
 versión** (`:latest`) — sobrescribe el valor viejo, crea el secreto si no existe, no imprime
 valores y escribe sin salto de línea final (el `\n` que rompe `DATABASE_URL`). Desde `backend/`:
 
@@ -152,7 +153,7 @@ valores y escribe sin salto de línea final (el `\n` que rompe `DATABASE_URL`). 
 ```
 
 Salta con aviso (`SALTO`) las claves que no estén en tu `.env`. **Ojo:** si una clave se salta,
-su secreto no se crea y el deploy fallará al referenciarlo — asegúrate de tener las 13 en el `.env`.
+su secreto no se crea y el deploy fallará al referenciarlo — asegúrate de tener las 14 en el `.env`.
 
 Para subir **y** rodar una revisión nueva en un solo paso (los secretos solo aplican en una
 revisión nueva del servicio):
@@ -301,6 +302,7 @@ gcloud logging read 'resource.type="cloud_run_revision" AND resource.labels.serv
 | Archivo | Para qué |
 |---|---|
 | `cloudbuild.yaml` | Define los 3 pasos: build → push → deploy |
+| `scripts/crear-cron-respaldo.ps1` | Crea/actualiza el job de Cloud Scheduler del respaldo diario (§7) |
 | `Dockerfile` | Imagen Python 3.11 + FastAPI; escucha en `$PORT` |
 | `.gcloudignore` | Qué **no** sube `gcloud builds submit` (evita `.venv`, `.env`, credenciales) |
 | `.dockerignore` | Qué **no** entra en la imagen (`COPY . .`) |
@@ -308,3 +310,85 @@ gcloud logging read 'resource.type="cloud_run_revision" AND resource.labels.serv
 `.env`, `.env.*` y `*-credentials.json` están en `.gitignore` y en los dos `.ignore`:
 **nunca** salen del equipo ni entran a la imagen. En producción esos valores llegan por
 `--set-secrets` y `--set-env-vars` (ver `cloudbuild.yaml`).
+
+---
+
+## 7. Respaldo diario de la BD (Cloud Scheduler)
+
+El respaldo **no** corre dentro del servidor: Cloud Run lo apaga cuando no hay tráfico y le
+quita la CPU fuera de las peticiones, así que un temporizador interno nunca llegaba a las 3 AM.
+En su lugar, **Cloud Scheduler** llama una vez al día a `POST /tareas/diaria` con el header
+`X-Cron-Token`. Ese endpoint:
+
+1. Vuelca la BD a un `.sql` y lo sube a Drive (`respaldos/AAAA/MM/`). Si hoy ya hay uno
+   `COMPLETADO`, no genera otro (los reintentos no duplican).
+2. Borra los respaldos vencidos (primero en Drive, luego el registro).
+3. Purga las notificaciones de más de 30 días.
+
+Si algo falla responde `500`: Cloud Scheduler reintenta (2 veces, cada 5–15 min) y llega un
+aviso por Telegram/correo. Detalle del sistema: `docs/CAMBIOS-FABRIZIO/SISTEMA_RESPALDOS.md`.
+
+**Costo:** 1 job de Cloud Scheduler (3 gratis por cuenta de facturación) + 1 petición diaria a
+Cloud Run (capa gratuita). El archivo vive en Google Drive, no en Google Cloud → **$0**.
+
+### 7.a — Configuración (una sola vez, desde `backend/`)
+
+1. Genera una clave y ponla en tu `.env` como `CRON_TOKEN=...`:
+
+   ```powershell
+   python -c "import secrets; print(secrets.token_urlsafe(32))"
+   ```
+
+2. Súbela y despliega (elige el camino que uses para desplegar):
+
+   ```powershell
+   .\scripts\subir-secretos.ps1 -Redeploy      # camino cloudbuild.yaml (kiosko-backend)
+   .\scripts\desplegar.ps1                     # camino script completo (toma todo el .env)
+   ```
+
+   > Sin el secreto `kiosko-cron-token`, `gcloud builds submit --config=cloudbuild.yaml` **falla**
+   > (lo referencia en `--set-secrets`). Haz el paso 1–2 antes del próximo deploy por ese camino.
+
+3. Crea el job (lee `CRON_TOKEN` del `.env` y la URL real del servicio):
+
+   ```powershell
+   .\scripts\crear-cron-respaldo.ps1 -DryRun   # ver qué hará
+   .\scripts\crear-cron-respaldo.ps1           # kiosko-backend en us-west2 (por defecto)
+   # otro servicio/proyecto:
+   .\scripts\crear-cron-respaldo.ps1 -Project ID -Service minimarket -Region us-west1
+   ```
+
+   Si cambias `CRON_TOKEN`, vuelve a correr los pasos 2 y 3 (el script actualiza el job existente).
+
+### 7.b — Alternativa sin terminal (consola web)
+
+Consola de Google Cloud → **Cloud Scheduler** → **Crear trabajo**:
+
+| Campo | Valor |
+|---|---|
+| Nombre | `kiosko-respaldo-diario` |
+| Región | la del servicio (p. ej. `us-west2`) |
+| Frecuencia | `0 3 * * *` |
+| Zona horaria | `America/Lima` |
+| Tipo de destino | HTTP |
+| URL | `https://<url-del-servicio>/tareas/diaria` |
+| Método HTTP | `POST` |
+| Encabezado | `X-Cron-Token` = el valor de `CRON_TOKEN` |
+| Plazo del intento | `5m` |
+| Reintentos máximos | `2` (espera mínima `5m`, máxima `15m`) |
+
+### 7.c — Probar y vigilar
+
+```powershell
+gcloud scheduler jobs run kiosko-respaldo-diario --location=us-west2
+```
+
+Luego mira la pantalla **Respaldos** (o Drive → `respaldos/AAAA/MM/`). En la consola de Cloud
+Scheduler aparece el resultado de cada ejecución. Respuestas del endpoint:
+
+| Código | Significado |
+|---|---|
+| `200` | Todo bien (incluye "OMITIDO": ya había un respaldo de hoy) |
+| `401` | El header `X-Cron-Token` no coincide con `CRON_TOKEN` del servicio |
+| `500` | Falló algún paso (el JSON de respuesta dice cuál); revisa Drive autorizado |
+| `503` | El servicio no tiene `CRON_TOKEN` configurado |

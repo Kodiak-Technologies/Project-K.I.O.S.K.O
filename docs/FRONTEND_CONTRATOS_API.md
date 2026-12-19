@@ -219,8 +219,14 @@ Estado de la autorización de Google Drive.
 ### `POST /boletas/{id}/subir-drive`
 Sube la boleta a Google Drive (solo ADMIN). Retorna el archivo registrado.
 
+### `POST /respaldos`
+Genera un respaldo en el momento (solo ADMIN), aunque ya exista uno del día. Sin body.
+Responde `201` con el respaldo creado (mismo formato que un item de `GET /respaldos`).
+Si falla responde `502` con `{ "detail": "No se pudo generar el respaldo. ..." }`; la fila
+`FALLIDO` queda registrada igual.
+
 ### `GET /respaldos/{id}/descargar`
-Descarga el archivo de respaldo (.dump).
+Descarga el archivo de respaldo (`.sql`, solo datos).
 
 ### `GET /health`
 Health check del sistema.
