@@ -60,7 +60,9 @@ class Respaldo:
         if self.expira_en is None:
             from datetime import timedelta
 
-            self.expira_en = ahora + timedelta(days=4)
+            # Mínimo de la política (ver domain/retencion_respaldos.py); los casos
+            # de uso siempre la calculan explícitamente.
+            self.expira_en = self.generado_en + timedelta(days=7)
 
     @property
     def esta_completado(self) -> bool:

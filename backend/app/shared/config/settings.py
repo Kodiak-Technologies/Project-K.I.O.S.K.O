@@ -45,6 +45,11 @@ class Settings(BaseSettings):
     correo_remitente: str = ""
     correo_destino: str = ""
 
+    # Token que deben enviar los disparadores externos (Cloud Scheduler) en el
+    # header `X-Cron-Token` para ejecutar las tareas programadas (/tareas/diaria).
+    # Vacío = esas tareas quedan desactivadas (el endpoint responde 503).
+    cron_token: str = ""
+
     @property
     def cors_origins_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
