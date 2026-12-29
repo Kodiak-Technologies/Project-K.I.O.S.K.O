@@ -6,6 +6,7 @@ import sys
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from fastapi.responses import JSONResponse
 
 if sys.platform == "win32":
     # El ProactorEventLoop (default en Windows) rompe asyncpg sobre SSL: una
@@ -57,6 +58,7 @@ from app.modules.modulo_c_ventas.infrastructure.http.metodos_pago_router import 
     router as metodos_pago_router,
 )
 from app.modules.modulo_c_ventas.infrastructure.http.ventas_router import router as ventas_router
+from app.shared.database.salud import chequeo_base_datos
 from app.shared.database.session import SessionLocal, engine
 from app.shared.http.error_handlers import registrar_error_handlers
 from app.shared.http.middlewares import registrar_middlewares
@@ -175,3 +177,12 @@ app.include_router(tareas_router)
 @app.get("/health", tags=["Infra"])
 async def health():
     return {"status": "ok"}
+
+
+# Aparte de /health a propósito: el frontend usa /health cada 15 s para saber si
+# hay servidor. Este lo consume la liveness probe de Cloud Run (DEPLOY.md §8).
+@app.get("/health/db", tags=["Infra"])
+async def health_db():
+    if await chequeo_base_datos.alcanzable():
+        return {"status": "ok"}
+    return JSONResponse(status_code=503, content={"status": "sin conexión a la base de datos"})

@@ -392,3 +392,24 @@ Scheduler aparece el resultado de cada ejecución. Respuestas del endpoint:
 | `401` | El header `X-Cron-Token` no coincide con `CRON_TOKEN` del servicio |
 | `500` | Falló algún paso (el JSON de respuesta dice cuál); revisa Drive autorizado |
 | `503` | El servicio no tiene `CRON_TOKEN` configurado |
+
+---
+
+## 8. Reinicio automático si se pierde la base de datos
+
+`GET /health` solo dice que el servidor está encendido. `GET /health/db` responde `503` si la
+instancia no logra llegar a la base en 10 s. Cloud Run lo consulta con una *liveness probe*: tras 4
+fallos seguidos (unos 2 minutos) reinicia la instancia, que arranca con conexiones nuevas.
+
+Se configura una vez por servicio y se conserva en los deploys siguientes (primero hay que
+desplegar una imagen que ya tenga `/health/db`; si no, la probe recibe 404 y reinicia en bucle):
+
+```bash
+gcloud run services update minimarket --region=us-west1 --project=ID \
+  --liveness-probe=httpGet.path=/health/db,httpGet.port=8080,initialDelaySeconds=30,periodSeconds=30,timeoutSeconds=15,failureThreshold=4
+```
+
+Para quitarla: `--liveness-probe=""`. Antes de volver a una imagen anterior a este cambio, quítala.
+
+Si la que está caída es Supabase, reiniciar no lo arregla: la instancia se seguirá reiniciando
+hasta que la base vuelva. Revisa <https://status.supabase.com> y los logs (`no es alcanzable`).

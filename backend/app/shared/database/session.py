@@ -1,4 +1,5 @@
 # Engine SQLAlchemy async compartido, SessionLocal y get_db(). Sin lógica de negocio.
+import asyncio
 from collections.abc import AsyncGenerator
 from uuid import uuid4
 
@@ -6,6 +7,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.shared.config.settings import settings
+from app.shared.database.asyncpg_directo import TIMEOUT_CONEXION_SEGUNDOS
 
 # El pooler de Supabase (Supavisor) tiene dos modos y cada uno pide una
 # configuración distinta. Se detecta por el puerto de DATABASE_URL:
@@ -56,8 +58,34 @@ engine = create_async_engine(
     # no reconoce como desconexión). Renovar cada 4 min las descarta antes de
     # que mueran y evita los 500 intermitentes tras un rato sin uso.
     pool_recycle=240,
-    connect_args=_connect_args,
+    connect_args={"timeout": TIMEOUT_CONEXION_SEGUNDOS, **_connect_args},
 )
+
+# El pre_ping no tiene límite de tiempo: si la red se corta sin cerrar el socket,
+# verificar una conexión ya abierta se queda esperando más de un minuto.
+TIMEOUT_PING_SEGUNDOS = 5
+
+
+def acotar_ping(dialecto, limite: float = TIMEOUT_PING_SEGUNDOS) -> None:
+    """Corta el socket de la conexión que no conteste el pre_ping a tiempo.
+
+    Al cortarlo, el ping falla como una desconexión normal y SQLAlchemy descarta
+    las conexiones viejas del pool y abre una nueva. Solo afecta al ping, no a
+    las consultas (los reportes pueden tardar lo que necesiten).
+    """
+    ping_original = dialecto.do_ping
+
+    def do_ping(conexion):
+        corte = asyncio.get_running_loop().call_later(limite, conexion.driver_connection.terminate)
+        try:
+            return ping_original(conexion)
+        finally:
+            corte.cancel()
+
+    dialecto.do_ping = do_ping
+
+
+acotar_ping(engine.sync_engine.dialect)
 
 SessionLocal = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
