@@ -15,6 +15,11 @@ Usá siempre `conectar()` en vez de `asyncpg.connect()` directo.
 
 import asyncpg
 
+# Tope para ABRIR una conexión (no limita cuánto tarda una consulta). El de
+# asyncpg es 60 s: con la base inalcanzable, cada login quedaba un minuto
+# colgado antes de fallar. Lo normal es que conectar tome menos de 1 s.
+TIMEOUT_CONEXION_SEGUNDOS = 10
+
 
 def opciones_pooler() -> dict:
     """kwargs de asyncpg necesarios detrás de un pooler en transaction mode.
@@ -31,6 +36,7 @@ def opciones_pooler() -> dict:
 
 async def conectar(dsn: str | None = None, **kwargs) -> asyncpg.Connection:
     """`asyncpg.connect` con las opciones del pooler ya aplicadas."""
+    kwargs.setdefault("timeout", TIMEOUT_CONEXION_SEGUNDOS)
     if dsn is not None:
         return await asyncpg.connect(dsn, **opciones_pooler(), **kwargs)
     return await asyncpg.connect(**opciones_pooler(), **kwargs)

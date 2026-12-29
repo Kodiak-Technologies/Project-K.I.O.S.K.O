@@ -234,3 +234,7 @@ Health check del sistema.
 ```json
 { "status": "ok" }
 ```
+
+### `GET /health/db`
+Indica si el servidor llega a la base de datos: `200` si llega, `503` si no. Lo usa Cloud Run
+para reiniciar la instancia; el frontend debe seguir usando `/health`.
