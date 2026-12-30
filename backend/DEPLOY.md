@@ -10,7 +10,55 @@ guarda en **Artifact Registry** y corre en **Cloud Run**. La base de datos es **
 
 ---
 
-## Datos del entorno
+## Producción de la tienda (`minimarket`): empieza aquí
+
+La tienda que está en uso corre en este entorno. Las secciones 0 a 6 describen **otros**
+proyectos de Google Cloud: no copies sus comandos para publicar la tienda.
+
+| Recurso | Valor |
+|---|---|
+| Página (Vercel) | https://minimarket-gules.vercel.app |
+| Backend (Cloud Run) | https://minimarket-478141463591.us-west1.run.app |
+| Proyecto GCP / región / servicio | `minimarket-oeste-5164` / `us-west1` / `minimarket` |
+| Imágenes | `us-west1-docker.pkg.dev/minimarket-oeste-5164/kiosko/minimarket:<AAAAMMDD-HHMMSS>` |
+| Secretos | Secret Manager, prefijo `minimarket-` |
+| Base de datos | Supabase, `us-west-2` (session mode, puerto 5432) |
+
+**Frontend:** Vercel lo publica solo al subir cambios a `main`.
+
+**Backend:** es manual. Con los cambios ya en `main` y una cuenta de `gcloud` con acceso al
+proyecto, desde la raíz del repo (bash):
+
+```bash
+git fetch
+D=$(mktemp -d)
+git archive origin/main backend | tar -x -C "$D"
+rm -f "$D/backend/app.db"
+IMG=us-west1-docker.pkg.dev/minimarket-oeste-5164/kiosko/minimarket:$(date +%Y%m%d-%H%M%S)
+gcloud builds submit "$D/backend" --tag "$IMG" --project=minimarket-oeste-5164
+gcloud run deploy minimarket --image="$IMG" --region=us-west1 --project=minimarket-oeste-5164
+curl https://minimarket-478141463591.us-west1.run.app/health/db
+```
+
+Lo último debe responder `{"status":"ok"}`. Así se publica exactamente lo que hay en `main` y se
+conservan las variables, los secretos y el reinicio automático (§8) del servicio.
+
+> ⚠️ **No uses `cloudbuild.yaml` (§1)** para la tienda: despliega `kiosko-backend` en otro proyecto.
+>
+> ⚠️ **No uses `scripts/desplegar.ps1` (§0) sin revisar antes tu `.env`**: sube esos valores a
+> producción y quita los que falten. Si tu `DATABASE_URL` local es de otra base, la tienda
+> quedaría conectada a esa.
+
+**Si la página no deja entrar:** abre `/health/db` del backend. Si no responde `ok`, el servidor no
+llega a la base: debería reiniciarse solo en unos 2 minutos (§8). Los errores se ven con:
+
+```bash
+gcloud run services logs read minimarket --region=us-west1 --project=minimarket-oeste-5164 --limit=50
+```
+
+---
+
+## Datos del entorno (otro proyecto, no la tienda)
 
 | Recurso | Valor |
 |---|---|

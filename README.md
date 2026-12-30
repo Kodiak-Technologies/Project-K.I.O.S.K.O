@@ -24,5 +24,7 @@ Para el frontend: `docs/FRONTEND_DISENO.md` (sistema de diseño, componentes com
 ## Despliegue
 
 - Backend → Google Cloud Run.
-- Base de datos → Google Cloud SQL (PostgreSQL), administrable también desde pgAdmin.
+- Base de datos → Supabase (PostgreSQL).
 - Frontend → Vercel.
+
+Pasos para publicar la tienda: [`backend/DEPLOY.md`](backend/DEPLOY.md), sección "Producción de la tienda".

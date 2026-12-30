@@ -1,5 +1,8 @@
 # Guía de despliegue paso a paso — Project K.I.O.S.K.O
 
+> **Para publicar la tienda en producción** usa [`backend/DEPLOY.md`](../backend/DEPLOY.md), sección
+> "Producción de la tienda". Esta guía explica cómo montar un entorno desde cero.
+
 Cómo llevar TODO a producción: PostgreSQL en **Cloud SQL**, backend en **Cloud Run**, frontend en **Vercel**, y cómo probarlo desplegado. Sigue las secciones en orden.
 
 > Prerequisito: instala Google Cloud CLI (`gcloud`) desde https://cloud.google.com/sdk/docs/install y ejecuta `gcloud auth login` y `gcloud config set project TU_PROYECTO`.
